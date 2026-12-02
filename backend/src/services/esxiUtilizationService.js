@@ -93,16 +93,17 @@ async function getCapacity() {
 
   // 1) Hosts exactly as Hosts & Credentials lists them.
   const raw = [];
-  const seenIps = new Set();
+  const connRows = new Map(); // standalone connection address -> the row it produced
   for (const c of connections) {
     // vCenter rows have their stats cleared; only standalone ESXi connections carry their own.
     if (c.cpu_usage_pct == null && c.memory_used_mb == null && c.disk_used_gb == null) continue;
-    seenIps.add(clean(c.host));
-    raw.push({
+    const row = {
       name: c.host, ip: c.host, vcenter: null, model: c.hardware_model, cpuCores: c.cpu_cores,
       cpuPct: c.cpu_usage_pct, memTotalMb: c.memory_total_mb, memUsedMb: c.memory_used_mb,
       diskTotalGb: c.disk_total_gb, diskUsedGb: c.disk_used_gb, vmKey: { source: c.host },
-    });
+    };
+    connRows.set(norm(c.host), row);
+    raw.push(row);
   }
   // A connection that manages exactly one ESXi host is effectively a standalone
   // host: discovery often stores the hostname in esxi_ip, and the address you
@@ -111,10 +112,21 @@ async function getCapacity() {
   const perConnection = new Map();
   for (const s of statRows) perConnection.set(s.vcenter, (perConnection.get(s.vcenter) || 0) + 1);
   for (const s of statRows) {
-    if (s.esxi_ip && seenIps.has(clean(s.esxi_ip))) continue;
     const single = perConnection.get(s.vcenter) === 1;
     const viaConn = single && isIp(s.vcenter) ? clean(s.vcenter) : null;
     const ip = isIp(s.esxi_ip) ? clean(s.esxi_ip) : (viaConn || s.esxi_ip);
+    // A standalone ESXi connection is already listed above from its own stats, and discovery
+    // also records that same host in vmware_esxi_host_stats (often with a hostname, or nothing,
+    // in esxi_ip). Match on the reported IP, the resolved IP, or the single-host connection
+    // itself, so the host is not listed a second time.
+    const dup = [s.esxi_ip, ip, single ? s.vcenter : null].map(k => k && connRows.get(norm(k))).find(Boolean);
+    if (dup) {
+      // Keep the connection's row (its VM count is keyed by the connection); only borrow the
+      // real hostname when the row is currently labelled by IP.
+      const hn = clean(s.esxi_name);
+      if (hn && isIp(dup.name) && !isIp(hn) && !/^localhost\b/i.test(hn)) dup.name = hn;
+      continue;
+    }
     raw.push({
       name: s.esxi_name || s.esxi_ip, ip, matchIps: [s.esxi_ip, viaConn], vcenter: s.vcenter, model: s.hardware_model,
       cpuCores: s.cpu_cores, cpuPct: s.cpu_usage_pct, memTotalMb: s.memory_total_mb, memUsedMb: s.memory_used_mb,
