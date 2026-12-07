@@ -10,6 +10,7 @@ import {
   WindowsOutlined,
 } from '@ant-design/icons';
 import api from '../../api/client';
+import InstallerUploadButton, { UploadedFileInfo } from '../../components/InstallerUploadButton';
 
 const DEFAULT_SCOPE = '__default__';
 
@@ -37,6 +38,13 @@ const WIN_METHODS = [
   { value: 'psexec',  label: 'PsExec',     icon: <ThunderboltOutlined />,  desc: 'Sysinternals PsExec — runs locally, executes on remote' },
 ];
 
+// Config field -> the "file found" flag the server returns for it.
+const FILE_EXISTS_KEY = {
+  linux_file_path:       'linux_file_exists',
+  linux_serverinfo_path: 'linux_serverinfo_exists',
+  windows_file_path:     'windows_file_exists',
+};
+
 export default function InstallConfig() {
   const [form] = Form.useForm();
   const { message } = App.useApp();
@@ -48,6 +56,7 @@ export default function InstallConfig() {
   const [logLoading, setLogLoading] = useState(false);
   const [scope, setScope]       = useState(DEFAULT_SCOPE);   // '__default__' or a location name
   const [locations, setLocations] = useState([]);            // [{location, has_override}]
+  const [uploadInfo, setUploadInfo] = useState({});          // field -> last upload result, this scope
   const winMethod = Form.useWatch('windows_method', form) || 'ssh';
 
   const isLocationScope = scope !== DEFAULT_SCOPE;
@@ -67,6 +76,7 @@ export default function InstallConfig() {
         params: loc ? { location: loc } : {},
       });
       setConfig(data);
+      setUploadInfo({});
       form.resetFields();
       form.setFieldsValue(data);
     } catch (e) {
@@ -76,6 +86,32 @@ export default function InstallConfig() {
   };
 
   useEffect(() => { load(); loadLocations(); }, []); // eslint-disable-line
+
+  // The server has already saved the new path; reflect just that field so any other
+  // unsaved edits in the form are left alone.
+  const onUploaded = (field, data) => {
+    const up = data.uploaded;
+    form.setFieldsValue({ [field]: up.path });
+    setConfig((c) => ({ ...(c || {}), [field]: up.path, [FILE_EXISTS_KEY[field]]: true }));
+    setUploadInfo((u) => ({ ...u, [field]: up }));
+    loadLocations(); // a location may have just gained its first override
+  };
+
+  const uploadExtra = (kind, field, accept) => (
+    <div style={{ marginTop: 4 }}>
+      <Space size={8} wrap>
+        <InstallerUploadButton
+          url="/software-status/install-config/upload" kind={kind} accept={accept}
+          location={isLocationScope ? scope : undefined} onUploaded={(d) => onUploaded(field, d)}
+        />
+        <Text type="secondary" style={{ fontSize: 11 }}>
+          {isLocationScope ? `Used for ${scope} only` : 'Used by every location without its own file'}
+          {' — the path above updates automatically (no Save needed).'}
+        </Text>
+      </Space>
+      <UploadedFileInfo info={uploadInfo[field]} />
+    </div>
+  );
 
   const onScopeChange = (v) => {
     setScope(v);
@@ -168,6 +204,10 @@ export default function InstallConfig() {
             <li>The installer file is uploaded from <strong>this server</strong> to the target VM via SFTP.</li>
             <li>The install command is then executed on the remote VM via SSH.</li>
             <li>Use <code>{'{installer}'}</code> in the command — it is replaced with the remote uploaded file path.</li>
+            <li>
+              To roll out a new agent version, use <strong>Upload new version</strong> under the installer path:
+              the file is stored on this server and the path is updated for you (the latest 3 versions are kept).
+            </li>
           </ol>
         }
       />
@@ -226,6 +266,7 @@ export default function InstallConfig() {
               {/* Installer binary */}
               <Form.Item
                 name="linux_file_path"
+                extra={uploadExtra('linux_installer', 'linux_file_path', '.bin,.sh,.run')}
                 label={
                   <Space>
                     <Text strong>1.</Text> Installer binary path
@@ -250,6 +291,7 @@ export default function InstallConfig() {
               {/* serverinfo.json */}
               <Form.Item
                 name="linux_serverinfo_path"
+                extra={uploadExtra('linux_serverinfo', 'linux_serverinfo_path', '.json')}
                 label={
                   <Space>
                     <Text strong>2.</Text> serverinfo.json path
@@ -282,6 +324,9 @@ export default function InstallConfig() {
                   <Text type="secondary" style={{ fontSize: 11 }}>
                     <code>{'{installer}'}</code> = uploaded .bin path &nbsp;·&nbsp;
                     <code>{'{serverinfo}'}</code> = uploaded serverinfo.json path
+                    <br />
+                    The installer&apos;s &quot;Device Management Consent&quot; (y/n) prompt is answered
+                    &quot;y&quot; automatically, so there is no need to pipe <code>echo y</code> into this command.
                   </Text>
                 }
               >
@@ -417,6 +462,8 @@ export default function InstallConfig() {
                   </Space>
                 }
                 extra={
+                  <>
+                  {uploadExtra('windows_installer', 'windows_file_path', '.exe,.msi')}
                   <Text type="secondary" style={{ fontSize: 11 }}>
                     {winMethod === 'winrm' && 'Copied via Copy-Item -ToSession'}
                     {winMethod === 'wmi'   && 'Copied via SMB/ADMIN$ share before WMI execution'}
@@ -425,6 +472,7 @@ export default function InstallConfig() {
                     {winMethod === 'auto'  && 'Copied using whichever transport succeeds'}
                     {' — use '}<code>{'{installer}'}</code>{' in the command below'}
                   </Text>
+                  </>
                 }
               >
                 <Input prefix={<FolderOpenOutlined />} placeholder={WINDOWS_FILE_PLACEHOLDER}

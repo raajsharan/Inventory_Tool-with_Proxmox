@@ -14,6 +14,7 @@ const { WINDOWS_CONFIG } = require('../utils/sshVerify');
 const ApiError    = require('../utils/ApiError');
 const crypto      = require('crypto');
 const audit       = require('../services/auditService');
+const installerStore = require('../services/installerStoreService');
 
 function appendLog(logFilePath, ip, level, message) {
   if (!logFilePath) return;
@@ -55,6 +56,14 @@ async function ensureTarInstalled({ host, port, username, password }) {
 // taking one as a CLI argument, so it's piped into stdin via `echo` rather
 // than passed as an argument. {otp} is substituted at run time, same
 // convention as {installer} in the install command below.
+// Recent UEMS_LinuxAgent.bin builds stop at a "Device Management Consent" prompt
+// ("Do you agree to proceed with the installation? (y/n)") and wait on stdin, so an
+// unattended install would hang or abort. The install is only ever started by an admin
+// from Software Status, so that admin's approval is passed through as "y" on the
+// installer's standard input. Sent as stdin (not baked into the command) so it also
+// applies to a custom Linux install command; installers that don't prompt ignore it.
+const LINUX_INSTALL_CONSENT_STDIN = 'y\n';
+
 const DEFAULT_LINUX_UNINSTALL_CMD = 'echo "{otp}" | sudo /usr/local/manageengine/uems_agent/RemoveUEMSAgent.sh';
 
 // Windows counterpart. {target} is the agent's MSI product code (or its
@@ -364,6 +373,84 @@ async function deleteLocationConfig(req, res, next) {
   } catch (e) { next(e); }
 }
 
+// ── POST /software-status/install-config/upload ─────────────────────────────
+//    multipart: file + kind (linux_installer | linux_serverinfo | windows_installer)
+//    [+ location]. Stores the file on this server and points that scope's matching
+//    install-config path at it, so the next install uses the new version with no
+//    manual copy or path edit. Only that one column changes; everything else in the
+//    config is left as it was. No location = the Default configuration.
+async function uploadInstallerFile(req, res, next) {
+  const tmpPath = req.file && req.file.path;
+  let stored = null;
+  try {
+    if (!req.file) throw new ApiError(400, 'No file received (send it as the multipart field "file").');
+    const kind = String(req.body.kind || '');
+    const spec = installerStore.KINDS[kind];
+    if (!spec || spec.product !== 'me') throw new ApiError(400, `kind must be one of: ${installerStore.kindsFor('me').join(', ')}`);
+    const location = String(req.body.location || '').trim();
+    const col = spec.column; // from the KINDS whitelist, never from user input
+
+    const prev = location
+      ? await db.query(`SELECT ${col} AS p FROM software_install_location_config WHERE location = $1`, [location])
+      : await db.query(`SELECT ${col} AS p FROM software_install_config WHERE id = 1`);
+    const previousPath = prev.rows[0] ? prev.rows[0].p : null;
+
+    stored = await installerStore.storeUpload({
+      tmpPath, originalName: req.file.originalname, kind, location, previousPath,
+    });
+
+    let row;
+    if (location) {
+      ({ rows: [row] } = await db.query(
+        `INSERT INTO software_install_location_config (location, ${col}, updated_by, updated_at)
+         VALUES ($1, $2, $3, NOW())
+         ON CONFLICT (location) DO UPDATE
+           SET ${col} = EXCLUDED.${col}, updated_by = EXCLUDED.updated_by, updated_at = NOW()
+         RETURNING *`,
+        [location, stored.path, req.user.id],
+      ));
+    } else {
+      ({ rows: [row] } = await db.query(
+        `INSERT INTO software_install_config (id, ${col}, updated_by, updated_at)
+         VALUES (1, $1, $2, NOW())
+         ON CONFLICT (id) DO UPDATE
+           SET ${col} = EXCLUDED.${col}, updated_by = EXCLUDED.updated_by, updated_at = NOW()
+         RETURNING linux_file_path, linux_serverinfo_path, linux_cmd, linux_uninstall_cmd,
+                   windows_method, windows_file_path, windows_cmd,
+                   windows_psexec_path, windows_winrm_port, windows_smb_port,
+                   skip_if_installed, log_file_path, updated_at`,
+        [stored.path, req.user.id],
+      ));
+    }
+
+    await audit.log({
+      user: req.user, action: 'UPDATE', entityType: 'software_install_config',
+      entityId: location || 'default',
+      details: {
+        reason: 'installer_uploaded', kind, location: location || null, field: col,
+        file: stored.filename, size: stored.size, sha256: stored.sha256,
+        from: previousPath || null, to: stored.path,
+      },
+      ipAddress: req.ip,
+    });
+
+    res.json({
+      ...attachFileChecks({ ...row }),
+      uploaded: {
+        kind, field: col, path: stored.path, filename: stored.filename,
+        size: stored.size, sha256: stored.sha256, version: stored.version,
+      },
+    });
+  } catch (e) {
+    // The config never pointed at it, so don't leave an orphan behind.
+    if (stored) await installerStore.removeStored(stored);
+    next(e);
+  } finally {
+    // After a successful move this is already gone; otherwise drop the temp file.
+    if (tmpPath) fs.unlink(tmpPath, () => {});
+  }
+}
+
 // ── PUT /software-status/install-config ──────────────────────────────────────
 //    body.location set → upsert that location's override row instead.
 async function saveInstallConfig(req, res, next) {
@@ -557,6 +644,7 @@ async function performLinuxInstall({ ip_address, port, username, password, osTyp
     }
   }
 
+  appendLog(logFile, ip_address, 'INFO', 'Answering the Device Management Consent prompt with "y" (install requested by an administrator)');
   let result;
   if (binPath) {
     const files = [{ localPath: binPath, placeholder: 'installer' }];
@@ -564,9 +652,10 @@ async function performLinuxInstall({ ip_address, port, username, password, osTyp
     result = await sshUploadAndRun({
       host: ip_address, port, username, password, remoteDir: '/tmp', files,
       command: cmd || 'chmod +x {installer} && sudo {installer} --silent',
+      stdin: LINUX_INSTALL_CONSENT_STDIN,
     });
   } else {
-    result = await sshRunCommand({ host: ip_address, port, username, password, command: cmd });
+    result = await sshRunCommand({ host: ip_address, port, username, password, command: cmd, stdin: LINUX_INSTALL_CONSENT_STDIN });
   }
   if (result.exitCode === 0) {
     appendLog(logFile, ip_address, 'SUCCESS', 'Linux deployment completed');
@@ -899,5 +988,5 @@ function installStatus(req, res) {
 module.exports = {
   installAsync, reinstallAsync, installStatus,
   get, verify, getInstallConfig, saveInstallConfig, install, reinstall, getInstallLog, clearInstallLog,
-  getInstallConfigLocations, deleteLocationConfig,
+  getInstallConfigLocations, deleteLocationConfig, uploadInstallerFile,
 };

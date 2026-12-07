@@ -16,6 +16,7 @@ const { verifyWindowsAgentViaAnsible } = require('../utils/ansibleWindowsVerify'
 const { ping } = require('../utils/ping');
 const ApiError = require('../utils/ApiError');
 const audit = require('../services/auditService');
+const installerStore = require('../services/installerStoreService');
 
 const NESSUS_CFG_OVERRIDE = {
   linuxConfig:   NESSUS_LINUX_CONFIG,
@@ -438,6 +439,66 @@ async function saveInstallConfig(req, res, next) {
   } catch (e) { next(e); }
 }
 
+// ── POST /nessus-status/install-config/upload ───────────────────────────────
+//    multipart: file + kind (nessus_linux_installer | nessus_windows_installer).
+//    Stores the package on this server and points the matching path in the (single,
+//    global) Nessus install config at it, so the next install uses the new version.
+//    Only that one column is written and only path fields come back — the row also
+//    holds the encrypted linking key, which must not travel in this response.
+async function uploadInstallerFile(req, res, next) {
+  const tmpPath = req.file && req.file.path;
+  let stored = null;
+  try {
+    if (!req.file) throw new ApiError(400, 'No file received (send it as the multipart field "file").');
+    const kind = String(req.body.kind || '');
+    const spec = installerStore.KINDS[kind];
+    if (!spec || spec.product !== 'nessus') throw new ApiError(400, `kind must be one of: ${installerStore.kindsFor('nessus').join(', ')}`);
+    const col = spec.column; // from the KINDS whitelist, never from user input
+
+    const prev = await db.query(`SELECT ${col} AS p FROM nessus_install_config WHERE id = 1`);
+    const previousPath = prev.rows[0] ? prev.rows[0].p : null;
+
+    stored = await installerStore.storeUpload({
+      tmpPath, originalName: req.file.originalname, kind, location: '', previousPath,
+    });
+
+    const { rows: [row] } = await db.query(
+      `INSERT INTO nessus_install_config (id, ${col}, updated_by, updated_at)
+       VALUES (1, $1, $2, NOW())
+       ON CONFLICT (id) DO UPDATE
+         SET ${col} = EXCLUDED.${col}, updated_by = EXCLUDED.updated_by, updated_at = NOW()
+       RETURNING linux_file_path, windows_file_path, updated_at`,
+      [stored.path, req.user.id],
+    );
+
+    await audit.log({
+      user: req.user, action: 'UPDATE', entityType: 'nessus_install_config', entityId: 'default',
+      details: {
+        reason: 'installer_uploaded', kind, field: col,
+        file: stored.filename, size: stored.size, sha256: stored.sha256,
+        from: previousPath || null, to: stored.path,
+      },
+      ipAddress: req.ip,
+    });
+
+    res.json({
+      linux_file_path: row.linux_file_path, windows_file_path: row.windows_file_path,
+      linux_file_exists: fileCheck(row.linux_file_path), windows_file_exists: fileCheck(row.windows_file_path),
+      updated_at: row.updated_at,
+      uploaded: {
+        kind, field: col, path: stored.path, filename: stored.filename,
+        size: stored.size, sha256: stored.sha256, version: stored.version,
+      },
+    });
+  } catch (e) {
+    // The config never pointed at it, so don't leave an orphan behind.
+    if (stored) await installerStore.removeStored(stored);
+    next(e);
+  } finally {
+    if (tmpPath) fs.unlink(tmpPath, () => {});
+  }
+}
+
 // ── Windows install via Ansible ───────────────────────────────────────────────
 // Windows targets only — Linux Nessus installs stay on the SSH curl/file paths
 // in install() below and never come through here. Every value the playbook
@@ -785,5 +846,5 @@ function installStatus(req, res) {
 
 module.exports = {
   get, verify, serviceAction, getInstallConfig, saveInstallConfig, install, getInstallLog, clearInstallLog,
-  cleanupNonApplicable, installAsync, installStatus,
+  cleanupNonApplicable, installAsync, installStatus, uploadInstallerFile,
 };

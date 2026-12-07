@@ -2,6 +2,7 @@ const router = require('express').Router();
 const { authenticate, requirePageAccess, authorize, requireAgentManageAccess } = require('../middleware/auth');
 const { remoteActionLimiter } = require('../middleware/rateLimiters');
 const ctrl = require('../controllers/softwareStatusController');
+const { uploadMiddleware } = require('../services/installerStoreService');
 
 const guard      = [authenticate, requirePageAccess('software_status')];
 const adminGuard = [authenticate, requirePageAccess('software_status'), authorize('admin', 'superadmin')];
@@ -15,6 +16,8 @@ router.get('/install-config',           ...guard,      ctrl.getInstallConfig);
 router.get('/install-config/locations', ...guard,      ctrl.getInstallConfigLocations);
 router.put('/install-config',           ...adminGuard, ctrl.saveInstallConfig);
 router.delete('/install-config',        ...adminGuard, ctrl.deleteLocationConfig);
+// Upload a new installer / serverinfo.json version; auth runs before multer touches disk.
+router.post('/install-config/upload',   ...adminGuard, uploadMiddleware, ctrl.uploadInstallerFile);
 router.post('/install',        ...agentGuard, remoteActionLimiter, ctrl.install);
 router.post('/install-async',  ...agentGuard, remoteActionLimiter, ctrl.installAsync);
 router.get('/install-status/:id', ...agentGuard, ctrl.installStatus);

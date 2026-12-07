@@ -82,7 +82,7 @@ Enterprise-grade IT asset inventory platform built with React (Ant Design 5), No
 ### Server Provisioning Helpers
 - **Suggested Hostname** — Hostname built as Site + OS + Team + Tier + Tag from an admin-editable pattern
 - **Hostname Rename** — Live OS-level rename of Windows (OpenSSH/PowerShell, auto-reboot) and Linux/Proxmox hosts through Ansible
-- **Agent Install** — ManageEngine and Nessus agents installed or re-installed over SSH/Ansible, with install-config pages, an install log and a verify action; also open to users granted `can_manage_agents`
+- **Agent Install** — ManageEngine and Nessus agents installed or re-installed over SSH/Ansible, with install-config pages, an install log and a verify action; also open to users granted `can_manage_agents`. A new agent version is uploaded from the Install Configuration pages and the config path updates itself — ManageEngine (Linux installer, `serverinfo.json`, Windows installer) per location or as the default, Nessus Agent (Linux package, Windows installer) as a single global file; the Linux installer's Device Management Consent prompt is answered automatically
 
 ### Reports & Dashboard
 - **Dashboard** — Tabbed executive overview with admin-configurable tabs and widgets
@@ -486,6 +486,8 @@ Per-user overrides (set in **User Page Control**):
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET  | `/api/software-status` | ManageEngine status per asset |
+| POST | `/api/nessus-status/install-config/upload` | Upload a new Nessus Agent package version (admin). Multipart `file` + `kind` (`nessus_linux_installer`, `nessus_windows_installer`); global config only; same storage and version retention as below, and the Nessus install-config path is updated |
+| POST | `/api/software-status/install-config/upload` | Upload a new installer / `serverinfo.json` version (admin). Multipart `file` + `kind` (`linux_installer`, `linux_serverinfo`, `windows_installer`) + optional `location`; stored under `backend/data/installers` (override with `INSTALLER_STORE_DIR`, newest 3 versions kept) and the matching install-config path is updated |
 | GET  | `/api/nessus-status` | Nessus agent status per asset |
 | GET  | `/api/tenable/report` | Full Tenable report (matched / not-in / tenable-only) |
 | POST | `/api/tenable/import` | Upload Tenable Excel file (admin) |

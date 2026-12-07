@@ -223,10 +223,12 @@ function sshVerify({ host, port = 22, username, password, osType = '', timeout =
 
 /**
  * SSH into a host and run an arbitrary command (used for remote installation).
- * @param {{ host, port?, username, password, command, timeout? }} opts
+ * @param {{ host, port?, username, password, command, timeout?, stdin? }} opts
+ *   stdin — optional text written to the command's standard input, then closed
+ *   (answers an installer's y/n prompt). Ignored by commands that don't read it.
  * @returns Promise<{ connected, error, output, exitCode }>
  */
-function sshRunCommand({ host, port = 22, username, password, command, timeout = 300000 }) {
+function sshRunCommand({ host, port = 22, username, password, command, timeout = 300000, stdin }) {
   return new Promise((resolve) => {
     const conn = new Client();
     let settled = false;
@@ -250,6 +252,7 @@ function sshRunCommand({ host, port = 22, username, password, command, timeout =
           return done({ connected: true, error: `exec failed: ${err.message}`, output: '', exitCode: null });
         }
         let output = '';
+        if (stdin != null) stream.end(stdin);
         stream.on('data', chunk => { output += chunk; });
         stream.stderr.on('data', chunk => { output += chunk; });
         stream.on('close', (code) => {
@@ -277,16 +280,17 @@ function sshRunCommand({ host, port = 22, username, password, command, timeout =
  * Upload one or more local files to the remote VM via SFTP, then run a command.
  *
  * @param {{
- *   host, port?, username, password, remoteDir, command, timeout?,
+ *   host, port?, username, password, remoteDir, command, timeout?, stdin?,
  *   files: Array<{ localPath: string, placeholder: string }>
  * }} opts
+ *   stdin — optional text written to the command's standard input, then closed.
  *
  * Each file's remote path replaces `{placeholder}` in the command string.
  * Files are uploaded sequentially; the first failure aborts the rest.
  *
  * @returns Promise<{ connected, error, output, exitCode }>
  */
-function sshUploadAndRun({ host, port = 22, username, password, files, remoteDir, command, timeout = 300000 }) {
+function sshUploadAndRun({ host, port = 22, username, password, files, remoteDir, command, timeout = 300000, stdin }) {
   return new Promise((resolve) => {
     const conn = new Client();
     let settled = false;
@@ -336,6 +340,7 @@ function sshUploadAndRun({ host, port = 22, username, password, files, remoteDir
                 clearTimeout(timer);
                 return done({ connected: true, error: `exec failed: ${execErr.message}`, output, exitCode: null });
               }
+              if (stdin != null) stream.end(stdin);
               stream.on('data', chunk => { output += chunk; });
               stream.stderr.on('data', chunk => { output += chunk; });
               stream.on('close', (code) => {

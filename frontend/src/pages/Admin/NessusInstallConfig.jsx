@@ -9,10 +9,17 @@ import {
   SaveOutlined, SettingOutlined, ThunderboltOutlined, WindowsOutlined,
 } from '@ant-design/icons';
 import api from '../../api/client';
+import InstallerUploadButton, { UploadedFileInfo } from '../../components/InstallerUploadButton';
 
 const { Title, Text, Paragraph } = Typography;
 
 const ACCENT = '#fa8c16';
+
+// Config field -> the "file found" flag the server returns for it.
+const FILE_EXISTS_KEY = {
+  linux_file_path:   'linux_file_exists',
+  windows_file_path: 'windows_file_exists',
+};
 
 const LINUX_FILE_PLACEHOLDER   = '/opt/installers/NessusAgent.rpm';
 const WINDOWS_FILE_PLACEHOLDER = 'D:\\Installers\\NessusAgent-10.x.x.msi';
@@ -43,6 +50,7 @@ export default function NessusInstallConfig() {
   const [logModal,    setLogModal]      = useState(false);
   const [logLines,    setLogLines]      = useState([]);
   const [logLoading,  setLogLoading]    = useState(false);
+  const [uploadInfo,  setUploadInfo]    = useState({});   // field -> last upload result
   const winMethod   = Form.useWatch('windows_method',      form) || 'auto';
   const linuxMethod = Form.useWatch('linux_install_method', form) || 'file';
 
@@ -72,6 +80,30 @@ export default function NessusInstallConfig() {
     }
     finally { setSaving(false); }
   };
+
+  // The server has already saved the new path; reflect just that field so any other
+  // unsaved edits in the form are left alone.
+  const onUploaded = (field, data) => {
+    const up = data.uploaded;
+    form.setFieldsValue({ [field]: up.path });
+    setConfig((c) => ({ ...(c || {}), [field]: up.path, [FILE_EXISTS_KEY[field]]: true }));
+    setUploadInfo((u) => ({ ...u, [field]: up }));
+  };
+
+  const uploadExtra = (kind, field, accept) => (
+    <div style={{ marginTop: 4 }}>
+      <Space size={8} wrap>
+        <InstallerUploadButton
+          url="/nessus-status/install-config/upload" kind={kind} accept={accept}
+          onUploaded={(d) => onUploaded(field, d)}
+        />
+        <Text type="secondary" style={{ fontSize: 11 }}>
+          Applies to every location — the path above updates automatically (no Save needed).
+        </Text>
+      </Space>
+      <UploadedFileInfo info={uploadInfo[field]} />
+    </div>
+  );
 
   const openLog = async () => {
     setLogLoading(true);
@@ -123,6 +155,10 @@ export default function NessusInstallConfig() {
             <li>The installer file is uploaded from <strong>this server</strong> to the target VM via SFTP / Copy.</li>
             <li>The install command is then executed on the remote VM.</li>
             <li>Use <code>{'{installer}'}</code> in the command — it is replaced with the remote file path.</li>
+            <li>
+              To roll out a new Nessus Agent version, use <strong>Upload new version</strong> under the installer path:
+              the file is stored on this server and the path is updated for you (the latest 3 versions are kept).
+            </li>
           </ol>
         }
       />
@@ -209,6 +245,7 @@ export default function NessusInstallConfig() {
                 <>
                   <Form.Item
                     name="linux_file_path"
+                    extra={uploadExtra('nessus_linux_installer', 'linux_file_path', '.rpm,.deb,.sh')}
                     label={
                       <Space>
                         Installer file path
@@ -330,6 +367,7 @@ export default function NessusInstallConfig() {
 
               <Form.Item
                 name="windows_file_path"
+                extra={uploadExtra('nessus_windows_installer', 'windows_file_path', '.msi,.exe')}
                 label={
                   <Space>
                     Installer file path <Text type="secondary" style={{ fontSize: 11 }}>(on this server)</Text>
