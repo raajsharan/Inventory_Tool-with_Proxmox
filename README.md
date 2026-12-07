@@ -82,7 +82,7 @@ Enterprise-grade IT asset inventory platform built with React (Ant Design 5), No
 ### Server Provisioning Helpers
 - **Suggested Hostname** — Hostname built as Site + OS + Team + Tier + Tag from an admin-editable pattern
 - **Hostname Rename** — Live OS-level rename of Windows (OpenSSH/PowerShell, auto-reboot) and Linux/Proxmox hosts through Ansible
-- **Agent Install** — ManageEngine and Nessus agents installed or re-installed over SSH/Ansible, with install-config pages, an install log and a verify action; also open to users granted `can_manage_agents`. A new agent version is uploaded from the Install Configuration pages and the config path updates itself — ManageEngine (Linux installer, `serverinfo.json`, Windows installer) per location or as the default, Nessus Agent (Linux package, Windows installer) as a single global file; the Linux installer's Device Management Consent prompt is answered automatically
+- **Agent Install** — ManageEngine and Nessus agents installed or re-installed over SSH/Ansible, with install-config pages, an install log and a verify action; also open to users granted `can_manage_agents`. A new agent version is uploaded from the Install Configuration pages and the config path updates itself — ManageEngine (Linux installer, `serverinfo.json`, Windows installer) per location or as the default, Nessus Agent (Linux package, Windows installer) as a single global file; `-c` is added to the Linux installer call so it skips its Device Control Consent prompt (an SSH session has no terminal)
 
 ### Reports & Dashboard
 - **Dashboard** — Tabbed executive overview with admin-configurable tabs and widgets

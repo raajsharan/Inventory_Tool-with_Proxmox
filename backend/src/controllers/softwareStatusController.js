@@ -15,6 +15,7 @@ const ApiError    = require('../utils/ApiError');
 const crypto      = require('crypto');
 const audit       = require('../services/auditService');
 const installerStore = require('../services/installerStoreService');
+const { addConsentFlag, DEFAULT_LINUX_INSTALL_CMD } = require('../utils/linuxInstallCmd');
 
 function appendLog(logFilePath, ip, level, message) {
   if (!logFilePath) return;
@@ -56,14 +57,6 @@ async function ensureTarInstalled({ host, port, username, password }) {
 // taking one as a CLI argument, so it's piped into stdin via `echo` rather
 // than passed as an argument. {otp} is substituted at run time, same
 // convention as {installer} in the install command below.
-// Recent UEMS_LinuxAgent.bin builds stop at a "Device Management Consent" prompt
-// ("Do you agree to proceed with the installation? (y/n)") and wait on stdin, so an
-// unattended install would hang or abort. The install is only ever started by an admin
-// from Software Status, so that admin's approval is passed through as "y" on the
-// installer's standard input. Sent as stdin (not baked into the command) so it also
-// applies to a custom Linux install command; installers that don't prompt ignore it.
-const LINUX_INSTALL_CONSENT_STDIN = 'y\n';
-
 const DEFAULT_LINUX_UNINSTALL_CMD = 'echo "{otp}" | sudo /usr/local/manageengine/uems_agent/RemoveUEMSAgent.sh';
 
 // Windows counterpart. {target} is the agent's MSI product code (or its
@@ -644,27 +637,41 @@ async function performLinuxInstall({ ip_address, port, username, password, osTyp
     }
   }
 
-  appendLog(logFile, ip_address, 'INFO', 'Answering the Device Management Consent prompt with "y" (install requested by an administrator)');
+  // Newer UEMS_LinuxAgent.bin builds abort in a session without a terminal ("Non-interactive
+  // session detected. Use -c to skip the Device Control Consent prompt"), and an SSH exec has
+  // none. The install is only ever started by an admin from Software Status, so -c is added
+  // to the installer call unless the saved command already has it.
+  let runCmd = cmd;
+  if (binPath) {
+    const withFlag = addConsentFlag(cmd || DEFAULT_LINUX_INSTALL_CMD, binPath);
+    runCmd = withFlag.cmd;
+    if (withFlag.added) {
+      appendLog(logFile, ip_address, 'INFO', 'Added -c to the installer command so it skips the Device Control Consent prompt (an SSH session has no terminal)');
+    }
+  }
+
   let result;
   if (binPath) {
     const files = [{ localPath: binPath, placeholder: 'installer' }];
     if (infoPath) files.unshift({ localPath: infoPath, placeholder: 'serverinfo' });
     result = await sshUploadAndRun({
       host: ip_address, port, username, password, remoteDir: '/tmp', files,
-      command: cmd || 'chmod +x {installer} && sudo {installer} --silent',
-      stdin: LINUX_INSTALL_CONSENT_STDIN,
+      command: runCmd,
     });
   } else {
-    result = await sshRunCommand({ host: ip_address, port, username, password, command: cmd, stdin: LINUX_INSTALL_CONSENT_STDIN });
+    result = await sshRunCommand({ host: ip_address, port, username, password, command: runCmd });
   }
   if (result.exitCode === 0) {
     appendLog(logFile, ip_address, 'SUCCESS', 'Linux deployment completed');
   } else {
     appendLog(logFile, ip_address, 'ERROR', `Linux deployment failed (exit ${result.exitCode ?? 'null'}): ${result.error || ''}`);
+    if (/to skip the Device Control Consent/i.test(result.output || '')) {
+      appendLog(logFile, ip_address, 'WARN', 'The installer still wants -c but it could not be added automatically (the install command does not visibly run the installer). Add -c after the installer in Install Configuration.');
+    }
   }
   result.platform = 'linux';
   result.os_type  = osType;
-  result.command  = cmd;
+  result.command  = runCmd;
   return result;
 }
 

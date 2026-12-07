@@ -21,7 +21,7 @@ const LINUX_SRVINFO_PLACEHOLDER  = '/opt/installers/serverinfo.json';
 const WINDOWS_FILE_PLACEHOLDER    = 'D:\\Installers\\ManageEngine_UEMS_Agent.exe';
 const WINDOWS_PSEXEC_PLACEHOLDER  = 'C:\\Tools\\PsExec64.exe';
 
-const LINUX_CMD_PLACEHOLDER = `chmod +x {installer} && sudo {installer} --silent`;
+const LINUX_CMD_PLACEHOLDER = `chmod +x {installer} && sudo {installer} -c`;
 const LINUX_UNINSTALL_CMD_PLACEHOLDER = `echo "{otp}" | sudo /usr/local/manageengine/uems_agent/RemoveUEMSAgent.sh`;
 
 const WIN_CMD_HINTS = {
@@ -325,8 +325,9 @@ export default function InstallConfig() {
                     <code>{'{installer}'}</code> = uploaded .bin path &nbsp;·&nbsp;
                     <code>{'{serverinfo}'}</code> = uploaded serverinfo.json path
                     <br />
-                    The installer&apos;s &quot;Device Management Consent&quot; (y/n) prompt is answered
-                    &quot;y&quot; automatically, so there is no need to pipe <code>echo y</code> into this command.
+                    Newer installers refuse to run without a terminal unless given <code>-c</code> (it skips the
+                    Device Control Consent prompt). If this command runs the installer without <code>-c</code>,
+                    it is added automatically.
                   </Text>
                 }
               >
