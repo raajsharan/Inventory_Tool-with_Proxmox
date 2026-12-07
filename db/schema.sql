@@ -699,7 +699,7 @@ CREATE TABLE IF NOT EXISTS software_install_config (
     linux_serverinfo_path  TEXT,
     linux_cmd              TEXT,
     linux_uninstall_cmd    TEXT,
-    windows_method         VARCHAR(16) DEFAULT 'ssh',
+    windows_method         VARCHAR(16) DEFAULT 'ansible',
     windows_file_path      TEXT,
     windows_cmd            TEXT,
     windows_psexec_path    TEXT,

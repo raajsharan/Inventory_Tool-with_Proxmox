@@ -476,7 +476,7 @@ const STATEMENTS = [
       linux_serverinfo_path  TEXT,
       linux_cmd              TEXT,
       linux_uninstall_cmd    TEXT,
-      windows_method         VARCHAR(16) DEFAULT 'ssh',
+      windows_method         VARCHAR(16) DEFAULT 'ansible',
       windows_file_path      TEXT,
       windows_cmd            TEXT,
       windows_psexec_path    TEXT,
@@ -488,6 +488,12 @@ const STATEMENTS = [
       updated_at             TIMESTAMPTZ NOT NULL DEFAULT NOW()
    )`,
   `INSERT INTO software_install_config (id) VALUES (1) ON CONFLICT (id) DO NOTHING`,
+  // Windows installs default to Ansible (WinRM). The old column default was 'ssh', which sends a
+  // Windows host to port 22. Only a row nobody has ever saved (updated_by NULL) is moved over;
+  // a method an admin picked on purpose is left alone.
+  `ALTER TABLE software_install_config ALTER COLUMN windows_method SET DEFAULT 'ansible'`,
+  `UPDATE software_install_config SET windows_method = 'ansible'
+    WHERE id = 1 AND updated_by IS NULL AND windows_method = 'ssh'`,
   // NOTE: nessus_key stores AES-256-GCM ciphertext (see utils/crypto.js),
   // written/read via nessusStatusController.js — never plaintext.
   `CREATE TABLE IF NOT EXISTS nessus_install_config (

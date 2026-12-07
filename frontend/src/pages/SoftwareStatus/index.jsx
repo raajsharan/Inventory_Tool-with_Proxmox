@@ -18,8 +18,8 @@ import { DASH_CSS, StatCard } from '../../components/DashboardStatCard.jsx';
 
 // ── constants ─────────────────────────────────────────────────────────────────
 const WIN_METHOD_OPTIONS = [
+  { value: 'ansible', label: 'Ansible',    description: 'Default. Playbook over WinRM: copy the installer, install, verify the service, clean up' },
   { value: 'auto',     label: 'Auto',      description: 'Try Ansible → WinRM → WMI → PsExec → SSH until one succeeds' },
-  { value: 'ansible', label: 'Ansible',    description: 'Playbook: copy the installer, install, verify the service, clean up' },
   { value: 'winrm',   label: 'WinRM',       description: 'PowerShell Remoting via Invoke-Command' },
   { value: 'wmi',     label: 'WMI',         description: 'Win32_Process.Create via WMI (async)' },
   { value: 'psexec',  label: 'PsExec',      description: 'Sysinternals PsExec remote execution' },
@@ -210,7 +210,7 @@ export default function SoftwareStatus() {
   const runInstall = useCallback(async (vm, overrides = {}) => {
     const key    = vmKey(vm);
     const win    = isWindows(vm.os_type);
-    const method = overrides.method || methodMap[key] || cfgFor(vm).windows_method || 'auto';
+    const method = overrides.method || methodMap[key] || cfgFor(vm).windows_method || 'ansible';
 
     patchMap(setInstallMap, key, { state: 'loading', result: null, method });
     try {
@@ -447,7 +447,7 @@ export default function SoftwareStatus() {
         const is     = installMap[key] || { state: 'idle' };
         const ok     = configReady(vm);
         const win    = isWindows(vm.os_type);
-        const method = methodMap[key] || cfgFor(vm).windows_method || 'auto';
+        const method = methodMap[key] || cfgFor(vm).windows_method || 'ansible';
 
         let installContent;
         if (is.state === 'loading') {
@@ -928,6 +928,14 @@ function InstallDetail({ vm, result }) {
       <Space direction="vertical" style={{ width: '100%' }} size={12}>
         <Alert type="error" showIcon message="Connection failed" description={result.error} />
         {result.tried && <TriedMethods tried={result.tried} />}
+        {result.output && (
+          <>
+            <Typography.Text type="secondary" style={{ fontSize: 11, fontWeight: 600, textTransform: 'uppercase' }}>
+              Output
+            </Typography.Text>
+            <TerminalBox>{result.output}</TerminalBox>
+          </>
+        )}
       </Space>
     );
   }

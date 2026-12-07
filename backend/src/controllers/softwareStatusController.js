@@ -6,7 +6,7 @@ const {
   sshVerify, sshRunCommand, sshUploadAndRun, winrmVerify, isWindows,
 } = require('../utils/sshVerify');
 const { ping } = require('../utils/ping');
-const { installWindowsWithFallback } = require('../utils/windowsInstallFallback');
+const { installWindowsWithFallback, mergeAnsibleAttempt } = require('../utils/windowsInstallFallback');
 const ansible = require('../utils/ansibleRunner');
 const { installWindowsViaAnsible } = require('../utils/ansibleWindowsInstall');
 const { verifyWindowsAgentViaAnsible } = require('../utils/ansibleWindowsVerify');
@@ -517,7 +517,7 @@ async function saveInstallConfig(req, res, next) {
                  skip_if_installed, log_file_path, updated_at`,
       [
         linux_file_path || null, linux_serverinfo_path || null, linux_cmd || null, linux_uninstall_cmd || null,
-        windows_method || 'auto', windows_file_path || null, windows_cmd || null,
+        windows_method || 'ansible', windows_file_path || null, windows_cmd || null,
         windows_psexec_path || null, windows_winrm_port || 5985, windows_smb_port || 445,
         skip_if_installed === true || skip_if_installed === 'true', log_file_path || null, req.user.id,
       ],
@@ -779,20 +779,24 @@ async function install(req, res, next) {
       // Kept here rather than in windowsInstallFallback.js's AUTO_ORDER —
       // that chain is shared with Nessus Agent Status, which runs a different
       // playbook, so each page owns where Ansible sits in its own ordering.
-      const selectedMethod = windows_method_override || cfgRow.windows_method || 'auto';
+      // Ansible (WinRM, port 5985) is the default. SSH on port 22 is only used when it is picked
+      // explicitly or as the last step of Auto -- most Windows hosts have no SSH server at all.
+      const selectedMethod = windows_method_override || cfgRow.windows_method || 'ansible';
+      let ansibleAttempt = null;
       if (selectedMethod === 'ansible' || selectedMethod === 'auto') {
         const r = await installMeWindowsViaAnsible({ ip_address, username, password, cfgRow, osType, logFile });
         if (selectedMethod === 'ansible') return reply(r);
         if (r.connected && r.exitCode === 0) return reply({ ...r, succeeded_method: 'ansible' });
+        ansibleAttempt = r;
         appendLog(logFile, ip_address, 'INFO',
           `Auto mode: Ansible did not succeed (${r.error || `exit ${r.exitCode}`}) — falling back to WinRM → WMI → PsExec → SSH`);
       }
 
       const result = await installWindowsWithFallback({
         ip_address, port, username, password, cfgRow, remoteDir, osType,
-        windows_method_override, appendLog, logFile, agentLabel: 'ManageEngine Agent',
+        windows_method_override: selectedMethod, appendLog, logFile, agentLabel: 'ManageEngine Agent',
       });
-      return reply(result);
+      return reply(ansibleAttempt ? mergeAnsibleAttempt(result, ansibleAttempt) : result);
     }
 
     // ── Linux ──────────────────────────────────────────────────────────────────

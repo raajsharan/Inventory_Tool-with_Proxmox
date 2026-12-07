@@ -57,7 +57,7 @@ export default function InstallConfig() {
   const [scope, setScope]       = useState(DEFAULT_SCOPE);   // '__default__' or a location name
   const [locations, setLocations] = useState([]);            // [{location, has_override}]
   const [uploadInfo, setUploadInfo] = useState({});          // field -> last upload result, this scope
-  const winMethod = Form.useWatch('windows_method', form) || 'ssh';
+  const winMethod = Form.useWatch('windows_method', form) || 'ansible';
 
   const isLocationScope = scope !== DEFAULT_SCOPE;
 
@@ -388,10 +388,10 @@ export default function InstallConfig() {
                 <Text type="secondary" style={{ fontSize: 11, display: 'block', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
                   Windows transport settings
                 </Text>
-                <Form.Item name="windows_method" noStyle initialValue="auto">
+                <Form.Item name="windows_method" noStyle initialValue="ansible">
                   <Radio.Group>
+                    <Radio value="ansible">Ansible (default)</Radio>
                     <Radio value="auto">Auto</Radio>
-                    <Radio value="ansible">Ansible</Radio>
                     <Radio value="winrm">WinRM</Radio>
                     <Radio value="psexec">PsExec</Radio>
                     <Radio value="wmi">WMI</Radio>

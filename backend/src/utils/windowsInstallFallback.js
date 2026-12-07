@@ -44,6 +44,13 @@ async function runWindowsMethod({ method, host, port, username, password, cfgRow
     return psexecInstall({ host, username, password, psexecPath, filePath, command: cmd, timeout });
   }
 
+  // Anything else used to fall straight through to SSH (port 22), so a method this chain
+  // doesn't implement (e.g. 'ansible', which the controllers run themselves) was silently
+  // retried over SSH and failed with "ECONNREFUSED ...:22" on hosts that have no SSH server.
+  if (method !== 'ssh' && method !== 'ssh_bash') {
+    return { connected: false, error: `Install method "${method}" is not handled here`, output: '', exitCode: null };
+  }
+
   // ssh / ssh_bash
   let execCmd = cmd || (filePath ? '{installer} /Silent' : '');
   if (method === 'ssh_bash') {
@@ -118,4 +125,30 @@ async function installWindowsWithFallback({
   };
 }
 
-module.exports = { AUTO_ORDER, runWindowsMethod, installWindowsWithFallback };
+/**
+ * Auto mode runs Ansible first (in the controller) and only then this chain. Fold the Ansible
+ * attempt into the chain's result so the UI shows every method that was tried, and, when
+ * nothing worked, leads with Ansible's failure instead of the last fallback's. Otherwise an
+ * SSH "connect ECONNREFUSED host:22" from the final step hides why Ansible/WinRM failed.
+ */
+function mergeAnsibleAttempt(result, ansible) {
+  const step = (r, method) => ({
+    method, connected: !!r.connected, exitCode: r.exitCode ?? null, error: r.error || null,
+  });
+  const rest = result.tried || [step(result, result.method)];
+  const merged = { ...result, tried: [step(ansible, 'ansible'), ...rest] };
+
+  if (!result.connected) {
+    const ansibleWhy = String(ansible.error || (ansible.exitCode != null ? `exit ${ansible.exitCode}` : 'no result'))
+      .replace(/[.\s]+$/, '');
+    merged.error = `Ansible (default method) failed: ${ansibleWhy}. `
+      + `The fallbacks failed too - last was ${result.method}: ${result.error || 'no connection'}`;
+    merged.output = [
+      ansible.output && `-- Ansible output --\n${ansible.output}`,
+      result.output,
+    ].filter(Boolean).join('\n\n');
+  }
+  return merged;
+}
+
+module.exports = { AUTO_ORDER, runWindowsMethod, installWindowsWithFallback, mergeAnsibleAttempt };
