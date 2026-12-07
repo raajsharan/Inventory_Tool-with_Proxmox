@@ -221,8 +221,8 @@ async function get(req, res, next) {
 async function meAgentCheckWindows({ ip_address, port = 22, username, password, osType, location }) {
   const viaAnsible = await verifyWindowsAgentViaAnsible({
     ip_address, username, password,
-    serviceName: WINDOWS_CONFIG.serviceName,
-    binaryPath: WINDOWS_CONFIG.binaryPath,
+    serviceNames: WINDOWS_CONFIG.serviceNames,
+    binaryPaths: WINDOWS_CONFIG.binaryPaths,
   });
   if (viaAnsible.connected) return viaAnsible;
 
@@ -579,7 +579,11 @@ function installMeWindowsViaAnsible({ ip_address, username, password, cfgRow, os
     ip_address, username, password, osType,
     playbookPath: ansible.ME_WINDOWS_PLAYBOOK,
     playbookName: 'me_agent_windows.yml',
-    vars: { me_source: filePath, me_install_cmd: command, me_extra_sources: extras },
+    vars: {
+      me_source: filePath, me_install_cmd: command, me_extra_sources: extras,
+      // the agent registers under a different service name / folder depending on its version
+      me_service_names: WINDOWS_CONFIG.serviceNames, me_binary_paths: WINDOWS_CONFIG.binaryPaths,
+    },
     command,
     appendLog, logFile, agentLabel: 'ManageEngine Agent',
   });
@@ -831,7 +835,10 @@ async function reinstall(req, res, next) {
         ip_address, username, password, osType,
         playbookPath: ansible.ME_UNINSTALL_WINDOWS_PLAYBOOK,
         playbookName: 'me_agent_uninstall_windows.yml',
-        vars: { me_uninstall_otp: String(otp).trim(), me_uninstall_template: WINDOWS_UNINSTALL_TEMPLATE, me_uninstall_exe_template: WINDOWS_UNINSTALL_EXE_TEMPLATE },
+        vars: {
+          me_uninstall_otp: String(otp).trim(), me_uninstall_template: WINDOWS_UNINSTALL_TEMPLATE, me_uninstall_exe_template: WINDOWS_UNINSTALL_EXE_TEMPLATE,
+          me_service_names: WINDOWS_CONFIG.serviceNames, me_binary_paths: WINDOWS_CONFIG.binaryPaths,
+        },
         command: WINDOWS_UNINSTALL_TEMPLATE.replace(/\{otp\}/g, '••••••'),
         appendLog, logFile, agentLabel: 'ManageEngine Agent uninstall',
       });

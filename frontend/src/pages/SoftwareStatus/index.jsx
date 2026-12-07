@@ -882,7 +882,9 @@ function VerifyDetail({ vm, result }) {
           <Card size="small" title={<Space><PlayCircleOutlined />Service</Space>}>
             <Tag color={sm.color} icon={sm.icon} style={{ fontSize: 13, padding: '2px 10px' }}>{sm.label}</Tag>
             <Typography.Text type="secondary" style={{ display: 'block', marginTop: 6, fontSize: 11, wordBreak: 'break-all' }}>
-              {osMeta.serviceName}
+              {svc.status && svc.status !== 'not_found' && svc.name
+                ? svc.name
+                : (svc.checked?.length ? svc.checked.join(' / ') : osMeta.serviceName)}
             </Typography.Text>
           </Card>
         </Col>
@@ -894,7 +896,9 @@ function VerifyDetail({ vm, result }) {
               {file.exists ? 'Found' : 'Not Found'}
             </Tag>
             <Typography.Text type="secondary" style={{ display: 'block', marginTop: 6, fontSize: 11, wordBreak: 'break-all' }}>
-              {file.path || osMeta.binaryPath}
+              {file.exists
+                ? file.path
+                : (file.checked?.length ? file.checked.join(' · ') : (file.path || osMeta.binaryPath))}
             </Typography.Text>
           </Card>
         </Col>

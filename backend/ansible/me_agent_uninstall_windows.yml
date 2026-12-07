@@ -8,16 +8,36 @@
   gather_facts: false
 
   vars:
-    me_service_name: 'ManageEngine UEMS - Agent'
+    # Every service name / binary the agent has shipped under: the original Windows build
+    # and the newer one register different services and install to different folders, and a
+    # host has one or the other. The backend passes the lists in (me_service_names /
+    # me_binary_paths, from WINDOWS_CONFIG); these defaults only matter when the playbook is
+    # run by hand. Inventory host vars rank below play vars, so they are applied with
+    # default() rather than redefined here. Plain YAML lists, not Jinja literals: Jinja would
+    # treat the backslashes in the paths (\b in \bin, \U in \UEMS_Agent) as escapes.
+    me_default_service_names:
+      - 'ManageEngine UEMS - Agent'
+      - 'ManageEngine Unified Endpoint Security - Agent'
+    me_default_binary_paths:
+      - 'C:\Program Files (x86)\ManageEngine\UEMS_Agent\bin\dcagentservice.exe'
+      - 'C:\Program Files (x86)\ManageEngine\UEMS_Agent\DeviceControl\bin\ues*.exe'
+    me_service_names_eff: "{{ me_service_names | default(me_default_service_names) }}"
+    me_binary_paths_eff: "{{ me_binary_paths | default(me_default_binary_paths) }}"
+    # Windows service names are case-insensitive, so compare lower-cased.
+    me_names_lc: "{{ me_service_names_eff | map('lower') | list }}"
 
   tasks:
-    - name: Check if the ManageEngine UEMS Agent service exists
+    - name: List the services on the target
+      # No name filter: the agent may be registered under either of its service names.
       ansible.windows.win_service_info:
-        name: "{{ me_service_name }}"
-      register: me_service_before
+      register: me_svc_before
+
+    - name: Work out whether the ManageEngine Agent is installed (either service name)
+      ansible.builtin.set_fact:
+        me_found_before: "{{ me_svc_before.services | map(attribute='name') | map('lower') | select('in', me_names_lc) | list }}"
 
     - name: Uninstall the agent
-      when: me_service_before.exists | default(false)
+      when: (me_found_before | length) > 0
       become: true
       become_method: ansible.builtin.runas
       become_user: SYSTEM
@@ -159,20 +179,19 @@
 
         - name: Wait for the agent service to be removed
           ansible.windows.win_service_info:
-            name: "{{ me_service_name }}"
-          register: me_service_after
+          register: me_svc_after
           retries: 12
           delay: 5
-          until: not (me_service_after.exists | default(false))
+          until: (me_svc_after.services | map(attribute='name') | map('lower') | select('in', me_names_lc) | list | length) == 0
           failed_when: false
 
         - name: Fail if the agent service is still present
           ansible.builtin.fail:
             msg: >-
               The uninstall command finished (rc {{ me_uninstall.rc | default('none') }}) but the
-              "{{ me_service_name }}" service is still installed. The uninstaller probably did not
+              "{{ me_service_names_eff | join('" / "') }}" service is still installed. The uninstaller probably did not
               remove the agent — see the lookup, command and outcome above.
-          when: me_service_after.exists | default(false)
+          when: (me_svc_after.services | map(attribute='name') | map('lower') | select('in', me_names_lc) | list | length) > 0
 
         - name: Report success
           ansible.builtin.debug:
@@ -181,4 +200,4 @@
     - name: Report that the agent was not installed
       ansible.builtin.debug:
         msg: "ManageEngine UEMS Agent is not installed — nothing to uninstall."
-      when: not (me_service_before.exists | default(false))
+      when: (me_found_before | length) == 0

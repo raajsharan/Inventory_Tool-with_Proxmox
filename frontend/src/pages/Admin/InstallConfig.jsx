@@ -505,10 +505,19 @@ export default function InstallConfig() {
 
               <Descriptions size="small" column={1} bordered>
                 <Descriptions.Item label="Service">
-                  <Text code style={{ fontSize: 11 }}>ManageEngine UEMS - Agent</Text>
+                  <Space direction="vertical" size={2}>
+                    <Text code style={{ fontSize: 11 }}>ManageEngine UEMS - Agent</Text>
+                    <Text code style={{ fontSize: 11 }}>ManageEngine Unified Endpoint Security - Agent</Text>
+                    <Text type="secondary" style={{ fontSize: 11 }}>
+                      Either one counts as installed (original / newer agent build).
+                    </Text>
+                  </Space>
                 </Descriptions.Item>
                 <Descriptions.Item label="Binary">
-                  <Text code style={{ fontSize: 11 }}>C:\Program Files (x86)\ManageEngine\UEMS_Agent\bin\dcagentservice.exe</Text>
+                  <Space direction="vertical" size={2}>
+                    <Text code style={{ fontSize: 11 }}>C:\Program Files (x86)\ManageEngine\UEMS_Agent\bin\dcagentservice.exe</Text>
+                    <Text code style={{ fontSize: 11 }}>C:\Program Files (x86)\ManageEngine\UEMS_Agent\DeviceControl\bin\ues*.exe</Text>
+                  </Space>
                 </Descriptions.Item>
               </Descriptions>
             </Card>

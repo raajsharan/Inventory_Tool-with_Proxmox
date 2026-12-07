@@ -11,34 +11,59 @@
 # reach. This runs the check over that same connection.
 #
 # Which agent to look for is passed in per host, so one playbook serves both
-# the ManageEngine and Nessus pages:
-#   agent_service_name ← e.g. "Tenable Nessus Agent"
-#   agent_binary_path  ← e.g. C:\Program Files\Tenable\Nessus Agent\nessus-service.exe
+# the ManageEngine and Nessus pages. Both are LISTS because an agent can ship
+# under more than one name (the ManageEngine Windows agent does: the original
+# and the newer build register different services and install to different
+# folders); a host has one of them, and all are looked up:
+#   agent_service_names ← e.g. ["ManageEngine UEMS - Agent",
+#                               "ManageEngine Unified Endpoint Security - Agent"]
+#   agent_binary_paths  ← e.g. ["C:\...\bin\dcagentservice.exe", "C:\...\DeviceControl\bin\ues*.exe"]
+#                         (a path may contain a wildcard)
 #
-# The single AGENTCHECK:: line is what the Node side parses; both lookups are
-# failed_when: false so a missing service or binary reports as "absent"
-# rather than failing the play, which would be indistinguishable from an
-# unreachable host.
+# Each lookup prints one marker line keyed by its position in the list — not by
+# name or path, which would come back JSON-escaped — and the Node side picks the
+# winner (see ansibleWindowsVerify.js):
+#   AGENTSVC::<index>::<service state | not_found>
+#   AGENTBIN::<index>::<true|false>
+# Every lookup is failed_when: false so a missing service or binary reports as
+# "absent" rather than failing the play, which would be indistinguishable from
+# an unreachable host.
 ---
 - name: Verify a Windows agent
   hosts: windows
   gather_facts: false
 
   tasks:
-    - name: Look up the service
+    - name: Look up each service name
       ansible.windows.win_service_info:
-        name: "{{ agent_service_name }}"
+        name: "{{ item }}"
+      loop: "{{ agent_service_names }}"
       register: agent_svc
       failed_when: false
 
-    - name: Look up the binary
-      ansible.windows.win_stat:
-        path: "{{ agent_binary_path }}"
+    - name: Look up each binary path
+      # win_shell + Test-Path rather than win_stat: a path can be a wildcard (the
+      # newer agent's executable name is not fixed), which win_stat does not expand.
+      ansible.windows.win_shell: "if (Test-Path -Path '{{ item }}') { 'true' } else { 'false' }"
+      loop: "{{ agent_binary_paths }}"
       register: agent_bin
       failed_when: false
+      changed_when: false
 
-    - name: Report the result
+    - name: Report each service
       ansible.builtin.debug:
         msg: >-
-          AGENTCHECK::{{ (agent_svc.services[0].state | default('unknown'))
-            if (agent_svc.exists | default(false)) else 'not_found' }}::{{ agent_bin.stat.exists | default(false) }}
+          AGENTSVC::{{ idx }}::{{ (item.services[0].state | default('unknown'))
+            if (item.exists | default(false)) else 'not_found' }}
+      loop: "{{ agent_svc.results }}"
+      loop_control:
+        index_var: idx
+        label: "{{ item.item }}"
+
+    - name: Report each binary
+      ansible.builtin.debug:
+        msg: "AGENTBIN::{{ idx }}::{{ ((item.stdout | default('false')) | trim | lower) }}"
+      loop: "{{ agent_bin.results }}"
+      loop_control:
+        index_var: idx
+        label: "{{ item.item }}"

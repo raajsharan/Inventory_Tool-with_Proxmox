@@ -20,21 +20,41 @@
     # it recursively, and C:\Temp routinely holds unrelated files.
     me_temp_dir: 'C:\Temp\MEDeploy'
     me_destination: 'C:\Temp\MEDeploy\{{ me_source | basename }}'
-    me_service_name: 'ManageEngine UEMS - Agent'
-    me_binary_path: 'C:\Program Files (x86)\ManageEngine\UEMS_Agent\bin\dcagentservice.exe'
+    # Every service name / binary the agent has shipped under: the original Windows build
+    # and the newer one register different services and install to different folders, and a
+    # host has one or the other. The backend passes the lists in (me_service_names /
+    # me_binary_paths, from WINDOWS_CONFIG); these defaults only matter when the playbook is
+    # run by hand. Inventory host vars rank below play vars, so they are applied with
+    # default() rather than redefined here. Plain YAML lists, not Jinja literals: Jinja would
+    # treat the backslashes in the paths (\b in \bin, \U in \UEMS_Agent) as escapes.
+    me_default_service_names:
+      - 'ManageEngine UEMS - Agent'
+      - 'ManageEngine Unified Endpoint Security - Agent'
+    me_default_binary_paths:
+      - 'C:\Program Files (x86)\ManageEngine\UEMS_Agent\bin\dcagentservice.exe'
+      - 'C:\Program Files (x86)\ManageEngine\UEMS_Agent\DeviceControl\bin\ues*.exe'
+    me_service_names_eff: "{{ me_service_names | default(me_default_service_names) }}"
+    me_binary_paths_eff: "{{ me_binary_paths | default(me_default_binary_paths) }}"
+    # Windows service names are case-insensitive, so compare lower-cased.
+    me_names_lc: "{{ me_service_names_eff | map('lower') | list }}"
 
   tasks:
-    - name: Check if the ManageEngine UEMS Agent service exists
+    - name: List the services on the target
+      # No name filter: the agent may be registered under either of its service names, so
+      # the listing is searched for both (a name lookup would need one task per name).
       ansible.windows.win_service_info:
-        name: "{{ me_service_name }}"
-      register: me_service_before
+      register: me_svc_before
+
+    - name: Work out whether the ManageEngine Agent is already installed (either service name)
+      ansible.builtin.set_fact:
+        me_found_before: "{{ me_svc_before.services | map(attribute='name') | map('lower') | select('in', me_names_lc) | list }}"
 
     - name: Report current ManageEngine Agent status
       ansible.builtin.debug:
-        msg: "ME_INSTALLED::{{ me_service_before.exists | default(false) }}"
+        msg: "ME_INSTALLED::{{ (me_found_before | length) > 0 }}"
 
     - name: Install the ManageEngine Agent when it isn't already present
-      when: not (me_service_before.exists | default(false))
+      when: (me_found_before | length) == 0
       # Run every step of the install elevated ("Run as administrator"). A plain
       # WinRM logon by a non-built-in admin gets a UAC-filtered token, so the
       # setup can't write to Program Files or register its service. become via
@@ -110,32 +130,41 @@
           changed_when: me_install.rc in [0, 1641, 3010]
           failed_when: me_install.rc not in [0, 1641, 3010]
 
-        - name: Wait for the ManageEngine UEMS Agent service to appear
+        - name: Wait for the ManageEngine Agent service to appear (either service name)
           # The real verdict on the install. A wrapper like
           # "Start-Process ... -Wait" exits 0 whatever the installer itself
           # returned, so the exit code above can't be trusted on its own.
           ansible.windows.win_service_info:
-            name: "{{ me_service_name }}"
-          register: me_service_after
+          register: me_svc_after
           retries: 12
           delay: 5
-          until: me_service_after.exists | default(false)
+          until: (me_svc_after.services | map(attribute='name') | map('lower') | select('in', me_names_lc) | list | length) > 0
 
-        - name: Ensure the ManageEngine UEMS Agent service is running
+        - name: Note which service name the agent installed under
+          ansible.builtin.set_fact:
+            me_found_after: "{{ me_svc_after.services | map(attribute='name') | map('lower') | select('in', me_names_lc) | list }}"
+
+        - name: Ensure the ManageEngine Agent service is running
           ansible.windows.win_service:
-            name: "{{ me_service_name }}"
+            name: "{{ item }}"
             state: started
             start_mode: auto
+          loop: "{{ me_found_after }}"
 
         - name: Check for the agent binary
-          ansible.windows.win_stat:
-            path: "{{ me_binary_path }}"
+          # win_shell + Test-Path: a path can be a wildcard (the newer agent's executable
+          # name is not fixed), which win_stat does not expand.
+          ansible.windows.win_shell: "if (Test-Path -Path '{{ item }}') { 'true' } else { 'false' }"
+          loop: "{{ me_binary_paths_eff }}"
           register: me_binary
+          changed_when: false
 
-        - name: Fail if the agent binary was not found
-          ansible.builtin.fail:
-            msg: "Installation completed but {{ me_binary_path }} was not found."
-          when: not me_binary.stat.exists
+        - name: Warn if the agent binary was not found at any known location
+          # Only a warning: the service check above is the verdict on the install, and the
+          # newer build's executable name is only partly known.
+          ansible.builtin.debug:
+            msg: "The ManageEngine Agent service is present but none of these were found: {{ me_binary_paths_eff | join(', ') }}"
+          when: (me_binary.results | map(attribute='stdout') | map('trim') | map('lower') | select('equalto', 'true') | list | length) == 0
 
         # Only reached when every step above succeeded — a failed run
         # deliberately leaves the installer behind to debug with.
@@ -151,4 +180,4 @@
     - name: Report that the agent was already installed
       ansible.builtin.debug:
         msg: "ManageEngine UEMS Agent is already installed — installation skipped."
-      when: me_service_before.exists | default(false)
+      when: (me_found_before | length) > 0

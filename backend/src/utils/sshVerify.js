@@ -2,6 +2,7 @@ const { Client } = require('ssh2');
 const path = require('path');
 const fs   = require('fs');
 const { winrmInstall } = require('./winInstall');
+const { namesOf, buildProbeScript, parseProbeOutput } = require('./agentProbe');
 
 // ── OS-specific constants ─────────────────────────────────────────────────────
 const LINUX_CONFIG = {
@@ -10,10 +11,26 @@ const LINUX_CONFIG = {
   binaryPath:  '/usr/local/manageengine/uems_agent/bin/dcservice',
 };
 
+// The Windows agent changed between versions, and a host has one or the other, so the
+// check looks for all of them (see agentProbe.js):
+//   original  service "ManageEngine UEMS - Agent"
+//             binary  ...\UEMS_Agent\bin\dcagentservice.exe
+//   newer     service "ManageEngine Unified Endpoint Security - Agent"
+//             (display name "ManageEngine - Device Control Service")
+//             binary  ...\UEMS_Agent\DeviceControl\bin\ues*.exe  (only the "ues" prefix is known)
+// serviceName / binaryPath stay as the primary (original) pair for anything showing one name.
 const WINDOWS_CONFIG = {
   platform:    'windows',
   serviceName: 'ManageEngine UEMS - Agent',
   binaryPath:  'C:\\Program Files (x86)\\ManageEngine\\UEMS_Agent\\bin\\dcagentservice.exe',
+  serviceNames: [
+    'ManageEngine UEMS - Agent',
+    'ManageEngine Unified Endpoint Security - Agent',
+  ],
+  binaryPaths: [
+    'C:\\Program Files (x86)\\ManageEngine\\UEMS_Agent\\bin\\dcagentservice.exe',
+    'C:\\Program Files (x86)\\ManageEngine\\UEMS_Agent\\DeviceControl\\bin\\ues*.exe',
+  ],
 };
 
 const NESSUS_LINUX_CONFIG = {
@@ -63,13 +80,8 @@ function buildLinuxCmdFor({ serviceName, binaryPath } = LINUX_CONFIG) {
   ].join(' ; ');
 }
 
-function buildWindowsCmdFor({ serviceName, binaryPath } = WINDOWS_CONFIG) {
-  const script = [
-    `$svc = Get-Service '${serviceName}' -ErrorAction SilentlyContinue`,
-    `if ($svc) { $svc.Status.ToString() } else { 'NOT_FOUND' }`,
-    `'${SEP}'`,
-    `if (Test-Path '${binaryPath}') { 'FILE_EXISTS' } else { 'FILE_NOT_FOUND' }`,
-  ].join('; ');
+function buildWindowsCmdFor(cfg = WINDOWS_CONFIG) {
+  const script = buildProbeScript(cfg, SEP);
   const encoded = Buffer.from(script, 'utf16le').toString('base64');
   return `powershell -NoProfile -EncodedCommand ${encoded}`;
 }
@@ -192,6 +204,10 @@ function sshVerify({ host, port = 22, username, password, osType = '', timeout =
 
           const svcRaw   = raw.slice(0, sepIdx).trim();
           const fileRaw  = raw.slice(sepIdx + SEP.length).trim();
+
+          if (cfg.platform === 'windows') {
+            return done({ connected: true, error: null, ...parseProbeOutput(svcRaw, fileRaw, cfg) });
+          }
 
           const serviceStatus = parseService(svcRaw);
           const fileExists    = fileRaw.includes('FILE_EXISTS');
@@ -387,14 +403,7 @@ function sshUploadAndRun({ host, port = 22, username, password, files, remoteDir
 // only ever testing whether SSH specifically was open, not the host itself).
 // Shared by Software Status and Test Deploy's Verify.
 async function winrmVerify({ host, username, password, port, cfg = WINDOWS_CONFIG }) {
-  const svcName = cfg.serviceName.replace(/'/g, "''");
-  const binPath = cfg.binaryPath.replace(/'/g, "''");
-  const script = [
-    `$svc = Get-Service '${svcName}' -ErrorAction SilentlyContinue`,
-    `if ($svc) { Write-Output $svc.Status.ToString() } else { Write-Output 'NOT_FOUND' }`,
-    `Write-Output '${SEP}'`,
-    `if (Test-Path '${binPath}') { Write-Output 'FILE_EXISTS' } else { Write-Output 'FILE_NOT_FOUND' }`,
-  ].join('; ');
+  const script = buildProbeScript(cfg, SEP);
 
   const r = await winrmInstall({ host, username, password, port: port || 5985, command: script, timeout: 15000 });
   if (!r.connected) {
@@ -405,17 +414,7 @@ async function winrmVerify({ host, username, password, port, cfg = WINDOWS_CONFI
   const sepIdx  = raw.indexOf(SEP);
   const svcRaw  = (sepIdx >= 0 ? raw.slice(0, sepIdx) : raw).trim();
   const fileRaw = (sepIdx >= 0 ? raw.slice(sepIdx + SEP.length) : '').trim();
-  const serviceStatus = parseWindowsService(svcRaw);
-  const fileExists    = fileRaw.includes('FILE_EXISTS');
-
-  return {
-    connected: true,
-    error: null,
-    service: { status: serviceStatus, output: svcRaw, name: cfg.serviceName },
-    file:    { exists: fileExists, path: cfg.binaryPath },
-    installed: serviceStatus === 'running' || fileExists,
-    platform: 'windows',
-  };
+  return { connected: true, error: null, ...parseProbeOutput(svcRaw, fileRaw, cfg), platform: 'windows' };
 }
 
 module.exports = {
