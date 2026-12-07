@@ -16,6 +16,9 @@ const crypto      = require('crypto');
 const audit       = require('../services/auditService');
 const installerStore = require('../services/installerStoreService');
 const { addConsentFlag, DEFAULT_LINUX_INSTALL_CMD } = require('../utils/linuxInstallCmd');
+const {
+  buildClockProbe, splitClockProbe, stripAnsi, isTotpRejection, totpHint, normalizeOtp,
+} = require('../utils/uninstallDiagnostics');
 
 function appendLog(logFilePath, ip, level, message) {
   if (!logFilePath) return;
@@ -690,11 +693,23 @@ async function performLinuxUninstall({ ip_address, port, username, password, cfg
   const cmdTemplate = cfgRow.linux_uninstall_cmd || DEFAULT_LINUX_UNINSTALL_CMD;
   const cmd = cmdTemplate.replace(/\{otp\}/g, otp);
   appendLog(logFile, ip_address, 'INFO', 'Uninstalling ManageEngine Agent (OTP-authorized)...');
-  const result = await sshRunCommand({ host: ip_address, port, username, password, command: cmd, timeout: 60000 });
+  // The OTP is a time-based code, so the machine's clock is read on the same connection (no extra
+  // round trip while the code ticks down) to explain a rejection instead of just repeating it.
+  const sentAt = Date.now();
+  const result = await sshRunCommand({
+    host: ip_address, port, username, password, command: `${buildClockProbe()}\n${cmd}`, timeout: 60000,
+  });
+  const { output: rawOutput, clock } = splitClockProbe(result.output);
+  result.output = stripAnsi(rawOutput);
   if (result.exitCode === 0) {
     appendLog(logFile, ip_address, 'SUCCESS', 'ManageEngine Agent uninstalled');
   } else {
     appendLog(logFile, ip_address, 'ERROR', `Uninstall failed (exit ${result.exitCode ?? 'null'}): ${result.error || ''}`);
+    if (isTotpRejection(result.output)) {
+      const hint = totpHint(clock, sentAt);
+      result.output += `\n${hint}`;
+      appendLog(logFile, ip_address, 'WARN', hint.replace(/\s*\n\s*/g, ' ').trim());
+    }
   }
   result.platform = 'linux';
   result.command  = cmdTemplate.replace(/\{otp\}/g, '••••••');
@@ -863,8 +878,10 @@ async function reinstall(req, res, next) {
       return res.json({ uninstall: uninstallResult, install: installResult });
     }
 
+    const cleanOtp = normalizeOtp(otp);
+    if (!cleanOtp) throw new ApiError(400, 'The OTP may only contain letters, digits, "-" and "_" — copy it again from the Endpoint Central console.');
     const uninstallResult = await performLinuxUninstall({
-      ip_address, port, username, password, cfgRow, logFile, otp: String(otp).trim(),
+      ip_address, port, username, password, cfgRow, logFile, otp: cleanOtp,
     });
 
     await audit.log({
