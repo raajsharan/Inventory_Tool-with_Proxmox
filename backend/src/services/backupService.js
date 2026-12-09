@@ -8,6 +8,7 @@ const ExcelJS = require('exceljs');
 const db = require('../config/db');
 const ApiError = require('../utils/ApiError');
 const { encrypt, decryptSafe } = require('../utils/crypto');
+const { explainFsError, assertWritable } = require('../utils/fsDiagnostics');
 
 // Columns storing AES-256-GCM ciphertext, keyed by the plaintext column name
 // the CSV should show instead. The ciphertext is useless outside this app
@@ -75,7 +76,51 @@ function dbName() {
 // 0700: these directories end up holding plaintext-credential CSVs and full
 // database dumps — no reason for any other OS account to even list them.
 async function ensureDir(dir) {
-  await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
+  try {
+    await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
+  } catch (e) {
+    throw await explainFsError(e, { dir });
+  }
+}
+
+// Backups are written under a private temporary name and renamed into place only once complete.
+// Writing straight to the final name meant (a) a file with that name left by another process or
+// user - two schedulers firing in the same second, a root-owned manual run - made the open fail
+// with EACCES, and (b) the failure handler then deleted whatever sat at that name, which could be
+// the other run's good backup. Renaming needs only write access to the directory, never to an
+// existing file, and the temp name starts with "." so listings, restore and pruning ignore it.
+function partialPath(finalPath) {
+  const tag = `${process.pid}-${require('crypto').randomBytes(4).toString('hex')}`;
+  return path.join(path.dirname(finalPath), `.${path.basename(finalPath)}.${tag}.partial`);
+}
+
+async function moveIntoPlace(partial, finalPath) {
+  try {
+    await fsp.rename(partial, finalPath);
+  } catch (e) {
+    // Linux replaces the target atomically. Windows refuses (EPERM) when a file of that name already
+    // exists, i.e. another run produced this exact timestamped name in the same second - that file
+    // is the backup, so keep it and drop ours. Anywhere else a refused rename is a real failure.
+    if (process.platform === 'win32' && ['EPERM', 'EEXIST', 'EBUSY', 'EACCES'].includes(e.code) && fs.existsSync(finalPath)) {
+      await fsp.unlink(partial).catch(() => {});
+      return;
+    }
+    throw e;
+  }
+}
+
+// A crashed run can leave its temp file behind; nothing else would ever remove it.
+async function removeStalePartials(dir) {
+  const cutoff = Date.now() - 86400000;
+  let entries;
+  try { entries = await fsp.readdir(dir); } catch { return; }
+  for (const name of entries) {
+    if (!/^\..+\.partial$/.test(name)) continue;
+    const full = path.join(dir, name);
+    try {
+      if ((await fsp.stat(full)).mtimeMs < cutoff) await fsp.unlink(full);
+    } catch { /* ignore */ }
+  }
 }
 
 async function getSettings(kind) {
@@ -193,24 +238,29 @@ async function pruneOldFiles(dir, retainDays) {
 async function runPgBackup({ trigger, userId, downloadTo }) {
   const settings = await getSettings('pg');
   const dir = downloadTo ? path.dirname(downloadTo) : (settings?.directory || '/backups/postgres');
-  await ensureDir(dir);
   const stamp = nowStamp();
   const name = settings?.file_naming === 'overwrite'
     ? `inventory_${dbName()}.sql`
     : `inventory_${dbName()}_${stamp}.sql`;
   const filePath = `${downloadTo || path.join(dir, name)}.gz`;
+  const partial = partialPath(filePath);
 
   const startedAt = new Date();
   try {
-    await runPgDumpGzip(filePath);
+    await ensureDir(dir);
+    await assertWritable(dir);              // fail now, with the reason, not after a long pg_dump
+    await runPgDumpGzip(partial);
+    await moveIntoPlace(partial, filePath);
     const st = await fsp.stat(filePath);
     await pruneOldFiles(dir, settings?.retain_days);
+    await removeStalePartials(dir);
     await recordRun({
       kind: 'pg', trigger, status: 'ok',
       filePath, fileSize: st.size, triggeredBy: userId, startedAt,
     });
     return { filePath, fileSize: st.size, fileName: path.basename(filePath) };
-  } catch (e) {
+  } catch (e0) {
+    const e = await explainFsError(e0, { dir, file: filePath });
     // eslint-disable-next-line no-console
     console.error('[backup] pg backup failed:', e.stack || e);
     try {
@@ -222,7 +272,8 @@ async function runPgBackup({ trigger, userId, downloadTo }) {
       // eslint-disable-next-line no-console
       console.error('[backup] failed to record error run:', recordErr.stack || recordErr);
     }
-    await fsp.unlink(filePath).catch(() => {});
+    // Only this run's own temp file is removed - never a finished backup at the final name.
+    await fsp.unlink(partial).catch(() => {});
     throw e;
   }
 }
@@ -274,18 +325,26 @@ async function fetchTableRows(table) {
 async function dumpTableToCsv(table, dir) {
   const rows = await fetchTableRows(table);
   const file = path.join(dir, `${table}_${nowStamp()}.csv`);
+  let content = '';
+  if (rows.length) {
+    const headers = Object.keys(rows[0]);
+    const lines = [headers.join(',')];
+    for (const r of rows) {
+      lines.push(headers.map(h => csvEscape(r[h])).join(','));
+    }
+    content = lines.join('\n');
+  }
   // mode 0600 — this file carries decrypted plaintext credentials (see
-  // PASSWORD_COLUMNS/decryptPasswordColumns above).
-  if (!rows.length) {
-    await fsp.writeFile(file, '', { mode: 0o600 });
-    return { file, count: 0 };
+  // PASSWORD_COLUMNS/decryptPasswordColumns above). Written under a temp name and renamed
+  // into place (see partialPath).
+  const partial = partialPath(file);
+  try {
+    await fsp.writeFile(partial, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    await moveIntoPlace(partial, file);
+  } catch (e) {
+    await fsp.unlink(partial).catch(() => {});
+    throw await explainFsError(e, { dir, file });
   }
-  const headers = Object.keys(rows[0]);
-  const lines = [headers.join(',')];
-  for (const r of rows) {
-    lines.push(headers.map(h => csvEscape(r[h])).join(','));
-  }
-  await fsp.writeFile(file, lines.join('\n'), { encoding: 'utf8', mode: 0o600 });
   return { file, count: rows.length };
 }
 
@@ -328,7 +387,6 @@ async function buildXlsxExport(targets) {
 async function runCsvExport({ trigger, userId, targets }) {
   const settings = await getSettings('csv');
   const dir = settings?.directory || '/backups/csv';
-  await ensureDir(dir);
   const list = (targets && targets.length ? targets : settings?.csv_targets || INVENTORY_TABLES)
     .filter(t => INVENTORY_TABLES.includes(t));
   if (!list.length) throw new ApiError(400, 'No CSV targets selected');
@@ -336,8 +394,11 @@ async function runCsvExport({ trigger, userId, targets }) {
   const startedAt = new Date();
   const exported = [];
   try {
+    await ensureDir(dir);
+    await assertWritable(dir);
     for (const t of list) exported.push(await dumpTableToCsv(t, dir));
     await pruneOldFiles(dir, settings?.retain_days);
+    await removeStalePartials(dir);
     const totalBytes = (await Promise.all(exported.map(e => fsp.stat(e.file)))).reduce((s, x) => s + x.size, 0);
     await recordRun({
       kind: 'csv', trigger, status: 'ok',

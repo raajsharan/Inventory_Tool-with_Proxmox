@@ -156,7 +156,7 @@ function RunsTable({ kind, runs, onReload }) {
           { title: 'By', dataIndex: 'triggered_by_name', width: 140,
             render: v => v || <Typography.Text type="secondary">—</Typography.Text> },
           { title: 'Error', dataIndex: 'error', ellipsis: true,
-            render: v => v ? <Typography.Text type="danger">{v}</Typography.Text> : '' },
+            render: v => v ? <Typography.Text type="danger" title={v}>{v}</Typography.Text> : '' },
         ]}
       />
     </div>
