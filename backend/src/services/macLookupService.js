@@ -9,6 +9,7 @@ const fs      = require('fs');
 const path    = require('path');
 const crypto  = require('crypto');
 const ExcelJS = require('exceljs');
+const { explainFsError, EXPLAINED } = require('../utils/fsDiagnostics');
 
 const DATA_DIR = path.join(__dirname, '..', '..', 'data', 'mac_mappings');
 
@@ -77,22 +78,59 @@ function parseCSV(text) {
   });
 }
 
-async function parseXLSX(buffer) {
+// ExcelJS hands back objects, not text, for formula, hyperlink and rich-text
+// cells ({formula,result} / {text,hyperlink} / {richText:[...]}); String() on
+// those gives "[object Object]", so a MAC column built with any of them
+// silently produced zero usable rows.
+function cellText(v) {
+  if (v == null) return '';
+  if (v instanceof Date) return String(v).trim();
+  if (typeof v === 'object') {
+    if ('result' in v)   return cellText(v.result);              // formula
+    if ('richText' in v) return v.richText.map(t => t.text ?? '').join('').trim();
+    if ('text' in v)     return cellText(v.text);                // hyperlink
+    return '';                                                   // error cells etc.
+  }
+  return String(v).trim();
+}
+
+// .xlsx is a zip archive. Catching a wrong file here gives a message the user
+// can act on instead of the zip library's "end of central directory" error.
+function assertZip(buffer, filename) {
+  if (buffer && buffer.length > 3 && buffer[0] === 0x50 && buffer[1] === 0x4b) return;
+  throw new Error(
+    `"${filename}" is not an .xlsx workbook. If it is an older .xls file (or a CSV renamed to .xlsx), ` +
+    `open it in Excel and use Save As → Excel Workbook (.xlsx), or upload it as .csv`
+  );
+}
+
+// Reports often have a title or blank lines above the real header, so the
+// header is the first of the top rows that names a MAC column; row 1 if none.
+const HEADER_SCAN_ROWS = 25;
+
+async function parseXLSX(buffer, filename = 'file') {
+  assertZip(buffer, filename);
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(buffer);
   const ws = wb.worksheets[0];
   if (!ws) return [];
 
+  const lines = [];
+  ws.eachRow((row) => { lines.push(Array.from(row.values.slice(1), cellText)); });
+  if (!lines.length) return [];
+
+  const isMacHeader = (vals) => vals.some(v => COL_ALIASES.mac.includes(v.toLowerCase()));
+  let h = lines.slice(0, HEADER_SCAN_ROWS).findIndex(isMacHeader);
+  if (h < 0) h = 0;
+
+  const headers = lines[h];
   const rows = [];
-  let headers = null;
-  ws.eachRow((row, rowNum) => {
-    const vals = row.values.slice(1).map(v => (v == null ? '' : String(v).trim()));
-    if (rowNum === 1) { headers = vals; return; }
-    if (vals.every(v => !v)) return;
+  for (const vals of lines.slice(h + 1)) {
+    if (vals.every(v => !v)) continue;
     const obj = {};
-    headers.forEach((h, i) => { obj[h] = vals[i] || ''; });
+    headers.forEach((name, i) => { obj[name] = vals[i] || ''; });
     rows.push(obj);
-  });
+  }
   return rows;
 }
 
@@ -103,7 +141,7 @@ async function parseFile(buffer, filename) {
   if (ext === '.csv') {
     rawRows = parseCSV(buffer.toString('utf-8'));
   } else if (ext === '.xlsx' || ext === '.xls') {
-    rawRows = await parseXLSX(buffer);
+    rawRows = await parseXLSX(buffer, filename);
   } else {
     throw new Error(`Unsupported file type "${ext}". Use .csv or .xlsx`);
   }
@@ -170,12 +208,32 @@ function filePath(id) {
   return path.join(DATA_DIR, `${id}.json`);
 }
 
-function saveFile(rows, meta) {
-  ensureDir();
+// The backend runs as an unprivileged service user, so this folder being
+// unwritable (wrong owner after a restore/copy, full disk, read-only mount)
+// is the usual reason an otherwise valid upload fails. That used to surface as
+// a bare "Internal Server Error"; now the cause and the fix are in the message
+// (503 so the error handler passes it through instead of masking it).
+async function saveFile(rows, meta) {
   const id      = newFileId();
   const payload = { id, ...meta, rows };
-  fs.writeFileSync(filePath(id), JSON.stringify(payload, null, 2), 'utf-8');
-  return id;
+  let tmp = null;
+  try {
+    ensureDir();
+    const dest = filePath(id);
+    tmp = `${dest}.tmp`;
+    // Write-then-rename so a failure can never leave a half-written mapping file behind.
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf-8');
+    fs.renameSync(tmp, dest);
+    return id;
+  } catch (e) {
+    if (tmp) { try { fs.unlinkSync(tmp); } catch (_) { /* nothing to clean */ } }
+    await explainFsError(e, { dir: DATA_DIR });
+    if (EXPLAINED.has(e.code)) {
+      e.message = `Could not store the uploaded mapping file — ${e.message}`;
+      e.status = 503;
+    }
+    throw e;
+  }
 }
 
 function listFiles() {

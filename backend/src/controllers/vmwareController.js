@@ -356,7 +356,7 @@ async function uploadMacFile(req, res, next) {
       });
     }
 
-    const id = macLookupSvc.saveFile(rows, meta);
+    const id = await macLookupSvc.saveFile(rows, meta);
     res.status(201).json({ id, ...meta });
   } catch (e) { next(e); }
 }
