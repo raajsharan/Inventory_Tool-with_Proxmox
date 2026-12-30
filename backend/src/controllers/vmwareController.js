@@ -412,6 +412,7 @@ async function getMacLookup(req, res, next) {
         esxi_host_ip:    vm.esxi_host_ip,
         os_type:         vm.os_type,
         os_version:      vm.os_version,
+        os_build:        vm.os_build,
         ips:             vm.ips || [],
         macs:            macs,
         matched_macs:    [...matchedMacs],
@@ -469,7 +470,7 @@ async function exportMacLookupCSV(req, res, next) {
     const vms   = await dbSvc.getLatestVMs();
 
     const headers = [
-      'VM Name','Hostname','ESXi Host','ESXi Host IP','OS Type','OS Version',
+      'VM Name','Hostname','ESXi Host','ESXi Host IP','OS Type','OS Version','OS Build',
       'VM IPs','MAC Addresses','Matched MACs','Mapped IPs',
       'LAN Segment','VLAN Group','Data Retrieved','Power State','Source Host',
     ];
@@ -490,6 +491,7 @@ async function exportMacLookupCSV(req, res, next) {
         q(vm.esxi_host_ip),
         q(vm.os_type),
         q(vm.os_version),
+        q(vm.os_build),
         q((vm.ips  || []).join(' | ')),
         q(macs.join(' | ')),
         q(matchedMacs.join(' | ')),

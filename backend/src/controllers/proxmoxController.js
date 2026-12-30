@@ -287,6 +287,8 @@ async function getMacLookup(req, res, next) {
         hostname:     vm.hostname,
         node:         vm.node,
         os_type:      vm.os_type,
+        os_version:   vm.os_version,
+        os_build:     vm.os_build,
         ips:          vm.ips || [],
         macs,
         matched_macs: [...matchedMacs],
@@ -339,7 +341,7 @@ async function exportMacLookupCSV(req, res, next) {
     const vms   = await db.getLatestVMs();
 
     const headers = [
-      'VMID','Name','Hostname','Node','OS Type',
+      'VMID','Name','Hostname','Node','OS Type','OS Version','OS Build',
       'VM IPs','MAC Addresses','Matched MACs','Mapped IPs',
       'LAN Segment','VLAN Group','Data Retrieved','Status','Source Host',
     ];
@@ -353,7 +355,7 @@ async function exportMacLookupCSV(req, res, next) {
       }
       const mappedIPs = [...new Set(matches.map(m => m.ip_address).filter(Boolean))].join(' | ');
       lines.push([
-        vm.vmid, vm.name, vm.hostname, vm.node, vm.os_type,
+        vm.vmid, vm.name, vm.hostname, vm.node, vm.os_type, vm.os_version, vm.os_build,
         (vm.ips || []).join('; '), macs.join('; '),
         matches.length ? 'Yes' : 'No', mappedIPs,
         [...new Set(matches.map(m => m.lan_segment).filter(Boolean))].join(' | '),

@@ -60,7 +60,9 @@ export default function HVMacLookup() {
       render: v => <span style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>{v}</span>,
     },
     { title: 'Hostname', dataIndex: 'hostname', key: 'hostname', ellipsis: true, width: 160 },
-    { title: 'OS Type', dataIndex: 'os_type', key: 'os_type', ellipsis: true, width: 140 },
+    { title: 'OS Type', dataIndex: 'os_type', key: 'os_type', ellipsis: true, width: 110 },
+    { title: 'OS Version', dataIndex: 'os_version', key: 'os_version', ellipsis: true, width: 200, render: v => v || '—' },
+    { title: 'OS Build', dataIndex: 'os_build', key: 'os_build', ellipsis: true, width: 140, render: v => v || '—' },
     {
       title: 'IPs', dataIndex: 'ips', key: 'ips', width: 160,
       render: ips => (Array.isArray(ips) ? ips.filter(ip => ip !== 'Not Available').join(', ') : '') || <span style={{ color: '#bfbfbf' }}>—</span>,
