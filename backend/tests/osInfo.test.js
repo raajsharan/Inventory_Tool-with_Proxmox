@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { normalizeOsFamily, parseGuestinfoDetailed, carryForwardOs } = require('../src/utils/osInfo');
+const { normalizeOsFamily, parseGuestinfoDetailed, carryForwardOs, correctWindowsProductName } = require('../src/utils/osInfo');
 
 test('normalizeOsFamily maps vendor hints to a family', () => {
   assert.equal(normalizeOsFamily('WINDOWS'), 'Windows');
@@ -102,4 +102,22 @@ test('carryForwardOs: ambiguous previous keys (duplicate VM names) are ignored',
     { name: 'dup', os_type: 'Windows', os_version: 'B', os_build: '2' },
   ];
   assert.equal(carryForwardOs(vms, prev, keyFn), 0);
+});
+
+test('correctWindowsProductName fixes names the build number contradicts', () => {
+  // Windows 11 guests report ProductName "Windows 10 ..." (build >= 22000)
+  assert.equal(correctWindowsProductName('Windows 10 Enterprise', '22631'), 'Windows 11 Enterprise');
+  assert.equal(correctWindowsProductName('Windows 10 Pro', '22000'), 'Windows 11 Pro');
+  // Server 2025 (build 26100) can still say "Windows Server 2022 ..."
+  assert.equal(correctWindowsProductName('Windows Server 2022 Datacenter', '26100'), 'Windows Server 2025 Datacenter');
+});
+
+test('correctWindowsProductName leaves correct or unrelated values alone', () => {
+  assert.equal(correctWindowsProductName('Windows 10 Enterprise', '19045'), 'Windows 10 Enterprise');   // real Windows 10
+  assert.equal(correctWindowsProductName('Windows Server 2022 Standard', '20348'), 'Windows Server 2022 Standard');
+  assert.equal(correctWindowsProductName('Windows 11 Pro', '22631'), 'Windows 11 Pro');
+  assert.equal(correctWindowsProductName('Rocky Linux 8.10', '4.18.0-553.el8_10.x86_64'), 'Rocky Linux 8.10'); // kernel, not a build
+  assert.equal(correctWindowsProductName('Windows 10/2016/2019', null), 'Windows 10/2016/2019');          // static label, no build
+  assert.equal(correctWindowsProductName(null, '22631'), null);
+  assert.equal(correctWindowsProductName('', ''), '');
 });

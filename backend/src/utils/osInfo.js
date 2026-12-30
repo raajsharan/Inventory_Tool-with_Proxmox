@@ -130,4 +130,23 @@ function carryForwardOs(vms, prevRows, keyFn) {
   return filled;
 }
 
-module.exports = { isBlank, normalizeOsFamily, parseGuestinfoDetailed, carryForwardOs };
+/**
+ * Windows guests report the registry ProductName, which Microsoft never
+ * updated for Windows 11 ("Windows 10 Enterprise" on build 22631) nor, on the
+ * first releases, for Windows Server 2025 ("Windows Server 2022 Datacenter" on
+ * build 26100). The build number is authoritative — Windows 10 tops out at
+ * 19045, Windows 11 starts at 22000, Server 2022 is 20348 and Server 2025 is
+ * 26100 — so correct the name from it. Anything that isn't a purely numeric
+ * Windows build (Linux kernels, blanks) is returned untouched.
+ */
+function correctWindowsProductName(version, build) {
+  if (isBlank(version) || isBlank(build)) return version;
+  const b = String(build).trim();
+  if (!/^\d+$/.test(b)) return version;
+  const n = parseInt(b, 10);
+  if (n >= 26100 && /^Windows Server 2022\b/i.test(version)) return version.replace(/^Windows Server 2022\b/i, 'Windows Server 2025');
+  if (n >= 22000 && /^Windows 10\b/i.test(version))          return version.replace(/^Windows 10\b/i, 'Windows 11');
+  return version;
+}
+
+module.exports = { isBlank, normalizeOsFamily, parseGuestinfoDetailed, carryForwardOs, correctWindowsProductName };

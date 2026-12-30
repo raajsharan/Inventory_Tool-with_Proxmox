@@ -7,7 +7,7 @@
 const db     = require('../config/db');
 const crypto = require('../utils/crypto');
 const wsHub  = require('./wsHub');
-const { carryForwardOs } = require('../utils/osInfo');
+const { carryForwardOs, correctWindowsProductName } = require('../utils/osInfo');
 
 // ---------------------------------------------------------------------------
 // Hosts
@@ -227,6 +227,8 @@ async function carryForwardLastKnownOs(runId, hostId, vms) {
 async function saveVMs(runId, hostId, sourceHost, vms) {
   if (!vms.length) return;
   await carryForwardLastKnownOs(runId, hostId, vms);
+  // Also repairs names stored by earlier runs and carried forward above.
+  for (const vm of vms) vm.os_version = correctWindowsProductName(vm.os_version, vm.os_build);
   const values = [];
   const params = [];
   let i = 1;

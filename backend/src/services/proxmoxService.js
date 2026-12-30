@@ -11,7 +11,7 @@
  */
 
 const https = require('https');
-const { isBlank, normalizeOsFamily } = require('../utils/osInfo');
+const { isBlank, normalizeOsFamily, correctWindowsProductName } = require('../utils/osInfo');
 
 class ProxmoxAuthError extends Error {}
 class ProxmoxConnectionError extends Error {}
@@ -273,8 +273,13 @@ function parseAgentOsInfo(info) {
   const r = info?.result;
   if (!r || typeof r !== 'object') return null;
   const str = (v) => (isBlank(v) ? null : String(v).trim());
-  const osVersion = str(r['pretty-name']) || str([r.name, r.version].filter(v => !isBlank(v)).join(' '));
   const osBuild   = str(r['kernel-release']);
+  // The agent echoes the registry ProductName, which still says "Windows 10"
+  // on Windows 11 — the build number settles it.
+  const osVersion = correctWindowsProductName(
+    str(r['pretty-name']) || str([r.name, r.version].filter(v => !isBlank(v)).join(' ')),
+    osBuild
+  );
   if (!osVersion && !osBuild) return null;
   return {
     os_type:    normalizeOsFamily(r.id, r.name, r['pretty-name']),
