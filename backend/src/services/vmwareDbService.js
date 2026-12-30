@@ -7,6 +7,7 @@
 const db       = require('../config/db');
 const crypto   = require('../utils/crypto');
 const wsHub    = require('./wsHub');
+const { carryForwardOs } = require('../utils/osInfo');
 
 // ---------------------------------------------------------------------------
 // Hosts (credentials)
@@ -225,21 +226,41 @@ async function getRunHistory(hostId, limit = 20) {
 // VM records
 // ---------------------------------------------------------------------------
 
+// A powered-off VM (or one whose VMware Tools are silent) reports no live
+// guest OS data — keep what the host's previous successful run knew about it.
+// Best-effort: a failure here must never stop the discovery results saving.
+async function carryForwardLastKnownOs(runId, hostId, vms) {
+  try {
+    const { rows } = await db.query(
+      `SELECT name, os_type, os_version, os_build
+         FROM vmware_discovered_vms
+        WHERE run_id = (SELECT id FROM vmware_discovery_runs
+                         WHERE host_id = $1 AND status = 'success' AND id <> $2
+                         ORDER BY run_at DESC LIMIT 1)`,
+      [hostId, runId]
+    );
+    carryForwardOs(vms, rows, v => v.name);
+  } catch (e) {
+    console.warn('[vmware] last-known OS carry-forward skipped:', e.message);
+  }
+}
+
 async function saveVMs(runId, hostId, sourceHost, vms) {
   if (!vms.length) return;
+  await carryForwardLastKnownOs(runId, hostId, vms);
   // Bulk insert using a single multi-value query
   const values = [];
   const params = [];
   let i = 1;
   for (const vm of vms) {
     values.push(
-      `($${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++})`
+      `($${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++})`
     );
     params.push(
       runId, hostId, sourceHost,
       vm.name, vm.hostname,
       vm.ips, vm.esxi_host_name, vm.esxi_host_ip,
-      vm.os_type, vm.os_version,
+      vm.os_type, vm.os_version, vm.os_build || null,
       vm.macs, vm.created_date, vm.power_state, vm.tools_status,
       vm.num_cpu, vm.memory_mb,
       vm.storage_committed_gb, vm.storage_uncommitted_gb,
@@ -252,7 +273,7 @@ async function saveVMs(runId, hostId, sourceHost, vms) {
        (run_id, host_id, source_host,
         name, hostname,
         ips, esxi_host_name, esxi_host_ip,
-        os_type, os_version,
+        os_type, os_version, os_build,
         macs, created_date, power_state, tools_status,
         num_cpu, memory_mb,
         storage_committed_gb, storage_uncommitted_gb,

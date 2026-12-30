@@ -228,13 +228,13 @@ async function getRunHistory(req, res) {
 
 async function exportCSV(req, res) {
   const vms = await db.getLatestVMs(req.query.hostId ? Number(req.query.hostId) : undefined);
-  const header = 'VMID,Name,Hostname,Type,Node,Status,CPUs,Memory(MB),Disk(GB),IPs,OS Type,Uptime(s),Template,Snapshots,Tags,Pool,Cluster,Source Host\n';
+  const header = 'VMID,Name,Hostname,Type,Node,Status,CPUs,Memory(MB),Disk(GB),IPs,OS Type,OS Version,OS Build,Uptime(s),Template,Snapshots,Tags,Pool,Cluster,Source Host\n';
   const rows = vms.map(v =>
     [
       v.vmid, v.name, v.hostname, v.vm_type, v.node, v.status,
       v.cpu_count, v.memory_mb, v.disk_gb,
       (v.ips   || []).join('; '),
-      v.os_type, v.uptime_seconds,
+      v.os_type, v.os_version, v.os_build, v.uptime_seconds,
       v.is_template ? 'Yes' : 'No',
       v.snapshot_count,
       (v.tags  || []).join('; '),

@@ -48,6 +48,8 @@ CREATE TABLE IF NOT EXISTS proxmox_discovered_vms (
   ips             TEXT[],
   macs            TEXT[],
   os_type         VARCHAR(255),
+  os_version      TEXT,              -- guest OS name/version (QEMU guest agent get-osinfo)
+  os_build        VARCHAR(255),      -- Windows build number / Linux kernel release
   uptime_seconds  BIGINT,
   is_template     BOOLEAN      DEFAULT FALSE,
   snapshot_count  INTEGER      DEFAULT 0,

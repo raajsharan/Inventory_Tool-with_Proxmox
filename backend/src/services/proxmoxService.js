@@ -11,6 +11,7 @@
  */
 
 const https = require('https');
+const { isBlank, normalizeOsFamily } = require('../utils/osInfo');
 
 class ProxmoxAuthError extends Error {}
 class ProxmoxConnectionError extends Error {}
@@ -235,16 +236,58 @@ function parseTags(tagStr) {
   return tagStr.split(/[;,]/).map(t => t.trim()).filter(Boolean);
 }
 
+// Labels for the VM's *configured* guest-OS type (the "Guest OS" picker in the
+// Proxmox UI). That's what the admin chose, not what's installed — it's only
+// the fallback when the QEMU guest agent can't tell us the real OS. win10 and
+// win11 cover the server releases too, as in the Proxmox UI.
 const OS_TYPE_MAP = {
   l24: 'Linux 2.4', l26: 'Linux', wxp: 'Windows XP',
   w2k: 'Windows 2000', w2k3: 'Windows Server 2003', w2k8: 'Windows Server 2008',
   wvista: 'Windows Vista', win7: 'Windows 7', win8: 'Windows 8',
-  win10: 'Windows 10/11', win11: 'Windows 11', solaris: 'Solaris', other: 'Other',
+  win10: 'Windows 10/2016/2019', win11: 'Windows 11/2022/2025', solaris: 'Solaris', other: 'Other',
 };
 
-function normalizeOsType(ostype) {
+// ostype -> OS family. Proxmox's own codes (l26, win10, w2k8 ...) don't match
+// the generic classifier, so the Linux/Windows families are handled here.
+function familyFromConfigOstype(ostype) {
   if (!ostype) return null;
-  return OS_TYPE_MAP[ostype] || ostype;
+  if (/^l2[46]$/.test(ostype)) return 'Linux';
+  if (/^(win|w2k|wvista|wxp)/.test(ostype)) return 'Windows';
+  return normalizeOsFamily(ostype);
+}
+
+// LXC "ostype" is the container's distro.
+const LXC_DISTRO_LABELS = {
+  ubuntu: 'Ubuntu', debian: 'Debian', devuan: 'Devuan', centos: 'CentOS', fedora: 'Fedora',
+  opensuse: 'openSUSE', archlinux: 'Arch Linux', alpine: 'Alpine Linux', gentoo: 'Gentoo',
+  nixos: 'NixOS', unmanaged: null,
+};
+
+// QEMU guest agent `get-osinfo` result, e.g.
+//   Windows: { id:'mswindows', name:'Microsoft Windows', 'pretty-name':'Windows Server 2019 Standard',
+//              'kernel-release':'17763', 'kernel-version':'10.0', ... }
+//   Linux:   { id:'ubuntu', name:'Ubuntu', 'pretty-name':'Ubuntu 20.04.1 LTS',
+//              'kernel-release':'5.4.0-42-generic', ... }
+// kernel-release is the build number on Windows and the kernel release on Linux.
+function parseAgentOsInfo(info) {
+  const r = info?.result;
+  if (!r || typeof r !== 'object') return null;
+  const str = (v) => (isBlank(v) ? null : String(v).trim());
+  const osVersion = str(r['pretty-name']) || str([r.name, r.version].filter(v => !isBlank(v)).join(' '));
+  const osBuild   = str(r['kernel-release']);
+  if (!osVersion && !osBuild) return null;
+  return {
+    os_type:    normalizeOsFamily(r.id, r.name, r['pretty-name']),
+    os_version: osVersion,
+    os_build:   osBuild,
+  };
+}
+
+// node `status.kversion` is e.g. "Linux 6.8.12-4-pve #1 SMP PREEMPT_DYNAMIC PMX 6.8.12-4 (...)".
+function kernelRelease(kversion) {
+  if (!kversion) return null;
+  const m = String(kversion).match(/^\S+\s+(\S+)/);
+  return m ? m[1] : String(kversion).trim() || null;
 }
 
 // ---------------------------------------------------------------------------
@@ -322,6 +365,8 @@ async function discoverVE(hostname, port, getter, verifySSL) {
       console.warn(`[proxmox] node ${node} returned 0 QEMU VMs and 0 LXC containers — check server logs above for a swallowed HTTP error if VMs are expected`);
     }
     let nodeSnapshotCount = 0;
+    // LXC containers share the node's kernel — that IS their kernel release.
+    const nodeKernel = kernelRelease(parseNodeStatus(nodeStatus).kernel_version);
 
     // QEMU VMs
     for (let i = 0; i < qemuList.length; i += CONCURRENCY) {
@@ -353,6 +398,23 @@ async function discoverVE(hostname, port, getter, verifySSL) {
               : null,
           ]);
           const { snapshot_count, snapshot_oldest } = processSnapshots(snaps);
+
+          // Real guest OS (name/version/build) needs the guest agent. Only ask
+          // when the agent already answered one of the calls above — a VM
+          // without a working agent would otherwise cost an extra failing
+          // request (and a log line) every run.
+          let guestOs = null;
+          if (vm.status === 'running' && (agentHost?.result || agentNet?.result)) {
+            const osInfo = await getter(`${base}/agent/get-osinfo`).catch(err => {
+              console.warn(`[proxmox] agent/get-osinfo failed for VM ${vmid}@${node}: ${err.message}`);
+              return null;
+            });
+            guestOs = parseAgentOsInfo(osInfo);
+          }
+          // Fallback: the VM's *configured* OS type (what the admin picked).
+          const cfgFamily = familyFromConfigOstype(config?.ostype);
+          const cfgLabel  = OS_TYPE_MAP[config?.ostype];
+
           return {
             vmid,
             name:            vm.name || `VM-${vmid}`,
@@ -365,7 +427,10 @@ async function discoverVE(hostname, port, getter, verifySSL) {
             disk_gb:         estimateQemuDiskGb(config),
             ips:             extractQemuIPs(agentNet),
             macs:            extractNetMacs(config),
-            os_type:         normalizeOsType(config?.ostype),
+            os_type:         guestOs?.os_type || cfgFamily,
+            os_version:      guestOs?.os_version || (cfgLabel && cfgLabel !== cfgFamily ? cfgLabel : null),
+            os_build:        guestOs?.os_build || null,
+            os_detected:     !!guestOs,
             uptime_seconds:  vm.uptime || 0,
             is_template:     !!(vm.template || config?.template),
             snapshot_count,
@@ -406,7 +471,13 @@ async function discoverVE(hostname, port, getter, verifySSL) {
             disk_gb:         estimateLxcDiskGb(config),
             ips:             extractLxcIPs(config),
             macs:            extractNetMacs(config),
-            os_type:         config?.ostype || null,
+            // Containers are always Linux. The API only exposes the distro
+            // (no release), so os_version is the distro name; the kernel is
+            // the node's.
+            os_type:         'Linux',
+            os_version:      LXC_DISTRO_LABELS[config?.ostype] ?? (config?.ostype || null),
+            os_build:        nodeKernel,
+            os_detected:     false,
             uptime_seconds:  ct.uptime || 0,
             is_template:     !!(ct.template || config?.template),
             snapshot_count,
@@ -471,7 +542,11 @@ async function discoverPDM(hostname, port, getter) {
       disk_gb:         vm.maxdisk ? Math.round(vm.maxdisk / 1073741824 * 100) / 100 : null,
       ips:             ['Not Available'],
       macs:            [],
+      // PDM's aggregated resources endpoint carries no guest OS data.
       os_type:         null,
+      os_version:      null,
+      os_build:        null,
+      os_detected:     false,
       uptime_seconds:  vm.uptime || 0,
       is_template:     !!vm.template,
       snapshot_count:  0,

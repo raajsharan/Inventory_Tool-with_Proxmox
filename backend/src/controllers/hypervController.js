@@ -108,13 +108,13 @@ async function exportVMsCSV(req, res, next) {
 
     const headers = [
       'Name','Hostname','State','vCPUs','Memory MB','Disk GB',
-      'IPs','MAC Addresses','OS Type','Snapshots','Generation','Source Host','Discovered',
+      'IPs','MAC Addresses','OS Type','OS Version','OS Build','Snapshots','Generation','Source Host','Discovered',
     ];
     const rows = vms.map(v => [
       v.name, v.hostname, v.state, v.cpu_count, v.memory_mb, v.disk_gb,
       (v.ips || []).join(' | '),
       (v.mac_addresses || []).join(' | '),
-      v.os_type, v.snapshot_count, v.generation, v.source_host,
+      v.os_type, v.os_version, v.os_build, v.snapshot_count, v.generation, v.source_host,
       v.first_seen_at ? new Date(v.first_seen_at).toLocaleDateString() : '',
     ].map(c => `"${String(c ?? '').replace(/"/g, '""')}"`));
 

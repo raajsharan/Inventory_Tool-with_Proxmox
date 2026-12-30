@@ -99,7 +99,10 @@ export default function PVEList() {
       title: 'MAC Address', dataIndex: 'macs', key: 'macs', width: 160, ellipsis: true,
       render: v => listCell(v),
     },
-    { title: 'OS',       dataIndex: 'os_type',      key: 'os_type',     width: 160, ellipsis: true, render: textCell },
+    { title: 'OS Type',  dataIndex: 'os_type',      key: 'os_type',     width: 110, ellipsis: true, render: textCell },
+    { title: 'OS Version', dataIndex: 'os_version', key: 'os_version',  width: 220, ellipsis: true, render: textCell },
+    // Windows build number / Linux kernel release (from the QEMU guest agent; LXC shows the node kernel)
+    { title: 'OS Build', dataIndex: 'os_build',     key: 'os_build',    width: 160, ellipsis: true, render: textCell },
     {
       title: 'Uptime', dataIndex: 'uptime_seconds', key: 'uptime', width: 100,
       render: v => {

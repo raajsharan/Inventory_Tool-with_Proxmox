@@ -7,6 +7,7 @@
 const db     = require('../config/db');
 const crypto = require('../utils/crypto');
 const wsHub  = require('./wsHub');
+const { carryForwardOs } = require('../utils/osInfo');
 
 // ---------------------------------------------------------------------------
 // Hosts
@@ -183,20 +184,43 @@ async function getRunHistory(hostId, limit = 20) {
 // VM records
 // ---------------------------------------------------------------------------
 
+// Powered-off VMs (and ones without integration services) report no live
+// guest OS data — keep what the host's previous successful run knew about
+// them. Keyed by the VM's GUID. Best-effort: a failure here must never block
+// saving the discovery results.
+async function carryForwardLastKnownOs(runId, hostId, vms) {
+  try {
+    const { rows } = await db.query(
+      `SELECT vm_id, os_type, os_version, os_build
+         FROM hyperv_discovered_vms
+        WHERE run_id = (SELECT id FROM hyperv_discovery_runs
+                         WHERE host_id = $1 AND status = 'success' AND id <> $2
+                         ORDER BY run_at DESC LIMIT 1)`,
+      [hostId, runId]
+    );
+    carryForwardOs(vms, rows, v => v.vm_id || null);
+    // os_name (the legacy OS caption column) follows os_version when carried forward.
+    for (const v of vms) if (!v.os_name && v.os_version) v.os_name = v.os_version;
+  } catch (e) {
+    console.warn('[hyperv] last-known OS carry-forward skipped:', e.message);
+  }
+}
+
 async function saveVMs(runId, hostId, sourceHost, vms) {
   if (!vms.length) return;
+  await carryForwardLastKnownOs(runId, hostId, vms);
   const values = [];
   const params = [];
   let i = 1;
   for (const vm of vms) {
     values.push(
-      `($${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++})`
+      `($${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++},$${i++})`
     );
     params.push(
       runId, hostId, sourceHost,
       vm.vm_id, vm.name, vm.hostname, vm.state, vm.generation,
       vm.cpu_count, vm.memory_mb, vm.memory_type, vm.disk_gb,
-      vm.ips, vm.mac_addresses, vm.os_name, vm.os_type,
+      vm.ips, vm.mac_addresses, vm.os_name, vm.os_type, vm.os_version || null, vm.os_build || null,
       vm.uptime_seconds, vm.is_template,
       vm.snapshot_count, vm.snapshot_oldest || null,
       vm.cluster || null
@@ -207,7 +231,7 @@ async function saveVMs(runId, hostId, sourceHost, vms) {
        (run_id, host_id, source_host,
         vm_id, name, hostname, state, generation,
         cpu_count, memory_mb, memory_type, disk_gb,
-        ips, mac_addresses, os_name, os_type,
+        ips, mac_addresses, os_name, os_type, os_version, os_build,
         uptime_seconds, is_template,
         snapshot_count, snapshot_oldest, cluster)
      VALUES ${values.join(',')}`,

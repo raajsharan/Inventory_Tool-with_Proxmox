@@ -28,7 +28,10 @@ const columns = [
     render: v => Array.isArray(v) ? v.join(', ') || '—' : '—' },
   { title: 'MAC Address', dataIndex: 'mac_addresses', key: 'macs', ellipsis: true,
     render: v => Array.isArray(v) ? v.join(', ') || '—' : '—' },
-  { title: 'OS',       dataIndex: 'os_type',       key: 'os',      ellipsis: true, render: v => v || '—' },
+  { title: 'OS Type',  dataIndex: 'os_type',       key: 'os',      width: 110, ellipsis: true, render: v => v || '—' },
+  { title: 'OS Version', dataIndex: 'os_version',  key: 'os_version', ellipsis: true, render: v => v || '—' },
+  // Windows build number / Linux kernel release
+  { title: 'OS Build', dataIndex: 'os_build',      key: 'os_build', width: 160, ellipsis: true, render: v => v || '—' },
   { title: 'Snapshots', dataIndex: 'snapshot_count', key: 'snaps', width: 100,
     render: v => v ? <Tag color="orange">{v}</Tag> : '0' },
   { title: 'Generation', dataIndex: 'generation',  key: 'gen',     width: 100, render: v => v || '—' },

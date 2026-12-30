@@ -8,6 +8,7 @@
 
 const https = require('https');
 const dns = require('dns').promises;
+const { isBlank, normalizeOsFamily, parseGuestinfoDetailed } = require('../utils/osInfo');
 
 class VMwareAuthError extends Error {}
 class VMwareConnectionError extends Error {}
@@ -304,12 +305,67 @@ function extractIps(guestNetworking, guestIdentity) {
   return ips.size ? [...ips] : ['Not Available'];
 }
 
+// os_type is normalised to an OS family ("Windows", "Linux", ...) — raw
+// vSphere values ("WINDOWS", "windows9Server64Guest", "ubuntu64Guest") differ
+// by API and by guest, which made the OS Type column unusable for grouping.
+// The build number isn't available from the REST API at all; it comes from
+// the SOAP enrichment below (VMware Tools' guestinfo.detailed.data).
 function extractOsInfo(details, guestIdentity) {
-  const osType    = guestIdentity?.family     || details?.guest_OS || 'Not Available';
+  const osType    = normalizeOsFamily(guestIdentity?.family, guestIdentity?.name, details?.guest_OS) || 'Not Available';
   const osVersion = guestIdentity?.full_name?.default_message
                     || guestIdentity?.full_name
                     || 'Not Available';
   return { osType, osVersion };
+}
+
+// ---------------------------------------------------------------------------
+// Guest OS detail via vim25 SOAP (works on vCenter and standalone ESXi).
+//
+// VMware Tools 10.3+ publishes `guestinfo.detailed.data` into each VM's
+// extraConfig, e.g.  buildNumber='17763' prettyName='Windows Server 2019
+// Standard'  (Windows)  or  kernelVersion='5.4.0-42-generic'
+// prettyName='Ubuntu 20.04.1 LTS'  (Linux). That is the only place vSphere
+// exposes the OS build / kernel release. Runs as a SEPARATE query from the
+// main inventory fetch because requesting a property an older host doesn't
+// know faults the whole PropertyCollector call — here that must cost only
+// the build data, never the discovery run. Returns a Map keyed by VM moref
+// ("vm-123", the same id the REST API uses) or an empty Map on any failure.
+// ---------------------------------------------------------------------------
+
+async function soapOsDetails(hostname, port, verifySSL, cookie, refs) {
+  const out = new Map();
+  try {
+    const vms = await soapRetrieveAll(hostname, port, verifySSL, cookie, refs, 'VirtualMachine', [
+      'guest.guestFamily', 'guest.guestFullName', 'config.guestId', 'config.guestFullName', 'config.extraConfig',
+    ]);
+    for (const p of vms) {
+      if (!p.__obj) continue;
+      const m = (p['config.extraConfig'] || '')
+        .match(/<key>guestinfo\.detailed\.data<\/key>\s*<value[^>]*>([\s\S]*?)<\/value>/);
+      const detailed = m ? parseGuestinfoDetailed(xmlUnescape(m[1])) : null;
+      const toolsName = p['guest.guestFullName'] ? xmlUnescape(p['guest.guestFullName']) : null;
+      const cfgName   = p['config.guestFullName'] ? xmlUnescape(p['config.guestFullName']) : null;
+      out.set(p.__obj, {
+        os_type:     normalizeOsFamily(detailed?.os_type, p['guest.guestFamily'], p['config.guestId'], cfgName),
+        os_version:  detailed?.os_version || toolsName || cfgName || null,
+        os_build:    detailed?.os_build || null,
+        os_detected: !!(detailed || toolsName),
+      });
+    }
+  } catch (err) {
+    console.warn(`[vmware] guest OS detail query failed on ${hostname} — OS build will be blank: ${err.message}`);
+  }
+  return out;
+}
+
+function applyOsDetail(item, info) {
+  if (!info) return;
+  if (info.os_type) item.os_type = info.os_type;
+  // Tools-reported (detected) names beat the static config label; the static
+  // label only fills a gap.
+  if (info.os_version && (info.os_detected || isBlank(item.os_version))) item.os_version = info.os_version;
+  if (info.os_build) item.os_build = info.os_build;
+  if (info.os_detected) item.os_detected = true;
 }
 
 function extractSnapshots(snaps) {
@@ -388,6 +444,9 @@ async function discoverWithSession(hostname, port, sessionId, verifySSL) {
           esxi_host_ip:            esxiPlacement.ip,
           os_type:                 osType,
           os_version:              osVersion,
+          os_build:                null,   // filled by the SOAP enrichment in discover()
+          os_detected:             !!guestId,
+          _moref:                  vmId,   // join key for that enrichment; removed before returning
           macs:                    macs.length ? macs : ['Not Available'],
           created_date:            'Not Available',
           power_state:             powerState,
@@ -561,6 +620,8 @@ async function discoverViaSoap(hostname, port, username, password, verifySSL) {
       'runtime.powerState', 'snapshot.rootSnapshotList', 'summary.storage',
     ]);
 
+    const osDetails = await soapOsDetails(hostname, port, verifySSL, cookie, refs);
+
     return vms.map(p => {
       const macs = [...(p['config.hardware.device'] || '').matchAll(/<macAddress>([^<]+)<\/macAddress>/g)]
         .map(m => m[1]);
@@ -570,14 +631,16 @@ async function discoverViaSoap(hostname, port, username, password, verifySSL) {
       const uncommitted = Number(soapTag(p['summary.storage'] || '', 'uncommitted')) || null;
       const oldest = snapTimes.length ? new Date(Math.min(...snapTimes.map(d => d.getTime()))) : null;
 
-      return {
+      const item = {
         name:                   p.name ? xmlUnescape(p.name) : 'Not Available',
         hostname:               p['guest.hostName'] ? xmlUnescape(p['guest.hostName']) : 'Not Available',
         ips:                    soapExtractIps(p['guest.net'], p['guest.ipAddress']),
         esxi_host_name:         esxiName,
         esxi_host_ip:           esxiIp,
-        os_type:                p['config.guestId'] || 'Not Available',
+        os_type:                normalizeOsFamily(p['config.guestId']) || 'Not Available',
         os_version:             p['config.guestFullName'] ? xmlUnescape(p['config.guestFullName']) : 'Not Available',
+        os_build:               null,
+        os_detected:            p['guest.toolsRunningStatus'] === 'guestToolsRunning',
         macs:                   macs.length ? macs : ['Not Available'],
         created_date:           'Not Available',
         power_state:            normalisePowerState(p['runtime.powerState']),
@@ -590,6 +653,8 @@ async function discoverViaSoap(hostname, port, username, password, verifySSL) {
         snapshot_count:         snapTimes.length,
         snapshot_oldest:        oldest ? oldest.toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '',
       };
+      applyOsDetail(item, osDetails.get(p.__obj));
+      return item;
     });
   } finally {
     try {
@@ -697,11 +762,33 @@ async function discover(host, port, username, password, verifySSL) {
     console.warn(`[vmware] REST session failed on ${host} (${err.message}) — falling back to SOAP /sdk`);
     return discoverViaSoap(host, port, username, password, verifySSL);
   }
+  let inventory;
   try {
-    return await discoverWithSession(host, port, sessionId, verifySSL);
+    inventory = await discoverWithSession(host, port, sessionId, verifySSL);
   } finally {
     if (sessionId) await destroySession(host, port, sessionId, verifySSL);
   }
+
+  // The REST API has no OS build; fetch it (and Tools' detailed OS name) over
+  // SOAP using the same credentials. Never fatal — on any failure the VMs keep
+  // the REST-derived OS type/version and the build stays blank.
+  try {
+    const { cookie, refs } = await soapLogin(host, port, username, password, verifySSL);
+    try {
+      const osDetails = await soapOsDetails(host, port, verifySSL, cookie, refs);
+      for (const vm of inventory) applyOsDetail(vm, osDetails.get(vm._moref));
+    } finally {
+      try {
+        await soapRequest(host, port, verifySSL,
+          `<vim25:Logout><vim25:_this type="SessionManager">${xmlEscape(refs.sessionManager)}</vim25:_this></vim25:Logout>`,
+          cookie);
+      } catch { /* best-effort logout */ }
+    }
+  } catch (err) {
+    console.warn(`[vmware] SOAP OS enrichment unavailable on ${host}: ${err.message}`);
+  }
+  for (const vm of inventory) delete vm._moref;
+  return inventory;
 }
 
 module.exports = { discover, getAllHostStats, VMwareAuthError, VMwareConnectionError };

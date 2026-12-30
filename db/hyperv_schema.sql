@@ -55,6 +55,8 @@ CREATE TABLE IF NOT EXISTS hyperv_discovered_vms (
   mac_addresses   TEXT[],
   os_name         VARCHAR(255),
   os_type         VARCHAR(50),
+  os_version      TEXT,              -- guest OS name/version
+  os_build        VARCHAR(255),      -- Windows build number / Linux kernel release
   uptime_seconds  BIGINT,
   is_template     BOOLEAN NOT NULL DEFAULT FALSE,
   snapshot_count  INT DEFAULT 0,

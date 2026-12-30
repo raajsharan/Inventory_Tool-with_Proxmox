@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS vmware_discovered_vms (
     esxi_host_ip            VARCHAR(255),
     os_type                 VARCHAR(255),
     os_version              TEXT,
+    os_build                VARCHAR(255),   -- Windows build number / Linux kernel release
     macs                    TEXT[],
     created_date            VARCHAR(64),
     power_state             VARCHAR(32),

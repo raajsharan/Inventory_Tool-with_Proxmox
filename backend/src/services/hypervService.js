@@ -34,11 +34,33 @@
  */
 
 const { spawn } = require('child_process');
+const { isBlank, normalizeOsFamily } = require('../utils/osInfo');
 
 // ── PowerShell discovery script (runs ON the remote Hyper-V host) ────────────
 
 const DISCOVERY_SCRIPT = `
 $ErrorActionPreference = 'SilentlyContinue'
+
+# Guest OS facts via Hyper-V's KVP data exchange (the integration service that
+# runs inside the guest and publishes OSName / OSVersion / OSBuildNumber ...).
+# Read from the HOST's WMI (root\\virtualization\\v2), so it needs no DNS
+# resolution of the VM name, no DCOM to the guest, and works for Linux guests
+# running hv_kvp_daemon as well as Windows. Only meaningful for running VMs.
+function Get-GuestKvp([string]$vmId) {
+  $items = @{}
+  try {
+    $cs  = Get-CimInstance -Namespace 'root\\virtualization\\v2' -ClassName Msvm_ComputerSystem -Filter ("Name='" + $vmId + "'") -ErrorAction Stop
+    $kvp = Get-CimAssociatedInstance -InputObject $cs -ResultClassName Msvm_KvpExchangeComponent -ErrorAction Stop
+    foreach ($raw in @($kvp.GuestIntrinsicExchangeItems)) {
+      $xml = [xml]$raw
+      $n = $xml.SelectSingleNode("/INSTANCE/PROPERTY[@NAME='Name']/VALUE")
+      $d = $xml.SelectSingleNode("/INSTANCE/PROPERTY[@NAME='Data']/VALUE")
+      if ($n -and $d) { $items[$n.InnerText] = $d.InnerText }
+    }
+  } catch {}
+  return $items
+}
+
 $vms = Get-VM | ForEach-Object {
   $vm = $_
   $adapters = Get-VMNetworkAdapter -VM $vm
@@ -50,6 +72,9 @@ $vms = Get-VM | ForEach-Object {
   $diskGB = 0
   foreach ($d in $disks) { try { $diskGB += (Get-VHD -Path $d.Path).FileSize / 1GB } catch {} }
   $osName = ''
+  $osVersion = ''
+  $osBuild = ''
+  $osSource = ''
   $hostName = ''
   # Only query the guest OS over the network for running VMs — a WMI call
   # to a powered-off VM's hostname has nothing to respond and hangs until a
@@ -57,7 +82,14 @@ $vms = Get-VM | ForEach-Object {
   # the whole session's operation timeout and abort discovery partway
   # through (silently dropping every VM after the one that was mid-timeout).
   if ($vm.State.ToString() -eq 'Running') {
-    try { $info = Get-WmiObject -Class Win32_OperatingSystem -ComputerName $vm.VMName -ErrorAction Stop; $osName = $info.Caption } catch {}
+    $kv = Get-GuestKvp $vm.VMId.ToString()
+    if ($kv['OSName']) {
+      $osName = $kv['OSName']; $osVersion = $kv['OSVersion']; $osBuild = $kv['OSBuildNumber']; $osSource = 'kvp'
+    } else {
+      # No integration services data — Windows guests can still be asked over
+      # WMI by VM name (the original method; Linux has no WMI to answer).
+      try { $info = Get-WmiObject -Class Win32_OperatingSystem -ComputerName $vm.VMName -ErrorAction Stop; $osName = $info.Caption; $osVersion = $info.Version; $osBuild = $info.BuildNumber; $osSource = 'wmi' } catch {}
+    }
     try { $cs = Get-WmiObject -Class Win32_ComputerSystem -ComputerName $vm.VMName -ErrorAction Stop; $hostName = $cs.Name } catch {}
   }
   [PSCustomObject]@{
@@ -73,7 +105,9 @@ $vms = Get-VM | ForEach-Object {
     IPs            = $ips
     MacAddresses   = $macs
     OsName         = $osName
-    OsType         = if ($osName -match 'Windows') { 'Windows' } elseif ($osName -match 'Linux') { 'Linux' } else { 'Unknown' }
+    OsVersion      = $osVersion
+    OsBuild        = $osBuild
+    OsSource       = $osSource
     UptimeSeconds  = [math]::Round($vm.Uptime.TotalSeconds)
     SnapshotCount  = $snaps.Count
     SnapshotOldest = $oldest
@@ -88,31 +122,75 @@ $vms = Get-VM | ForEach-Object {
 @($vms)
 `;
 
+// A Linux kernel release (as opposed to a distro version like "20.04").
+const KERNEL_LIKE_RE = /-(generic|azure|amd64|aws|gcp|kvm|lowlatency|oem|pve)\b|\.el\d|\.fc\d|\.x86_64$/i;
+
+/**
+ * Turn the raw guest-OS strings the PowerShell script returns into the three
+ * standard fields (see utils/osInfo.js). `source` says where they came from:
+ *   'kvp' — Hyper-V KVP data exchange. Windows publishes OSName
+ *           "Windows Server 2019 Standard", OSVersion "10.0.17763",
+ *           OSBuildNumber "17763". Linux (hv_kvp_daemon) publishes the distro
+ *           as OSName and the kernel release as OSBuildNumber; what it puts in
+ *           OSVersion varies by kernel/distro (sometimes the kernel again).
+ *   'wmi' — Win32_OperatingSystem of a Windows guest (Caption/Version/BuildNumber).
+ *   ''    — nothing reachable (VM off, or no integration services).
+ */
+function normalizeGuestOs({ name, version, build, source }) {
+  const s = (v) => (isBlank(v) ? '' : String(v).trim());
+  name = s(name); version = s(version); build = s(build);
+  if (!name && !build) return { os_name: null, os_type: 'Unknown', os_version: null, os_build: null };
+
+  let family = normalizeOsFamily(name);
+  if (source === 'wmi') family = 'Windows';                              // only Windows answers WMI
+  else if (source === 'kvp' && family === 'Other') family = 'Linux';     // only Linux/FreeBSD run a KVP daemon
+
+  if (family === 'Windows') {
+    const tail = version.match(/(\d+)$/);                                // "10.0.17763" -> 17763
+    return { os_name: name, os_type: family, os_version: name,
+             os_build: build || (tail ? tail[1] : null) };
+  }
+
+  // Linux / other: "<distro> <distro version>", unless OSVersion is really the
+  // kernel release or is already part of the name.
+  const versionIsKernel = version && (version === build || KERNEL_LIKE_RE.test(version));
+  const parts = [name];
+  if (version && !versionIsKernel && !name.includes(version)) parts.push(version);
+  return { os_name: name, os_type: family || 'Unknown', os_version: parts.join(' ') || null,
+           os_build: build || (versionIsKernel ? version : null) || null };
+}
+
 function parseVMs(raw) {
   const text = raw.trim();
   if (!text || text === '[]') return [];
   try {
     const parsed = JSON.parse(text);
     const arr = Array.isArray(parsed) ? parsed : [parsed];
-    return arr.map(v => ({
-      vm_id:           v.VmId          || '',
-      name:            v.Name          || '',
-      hostname:        v.HostName      || null,
-      state:           v.State         || '',
-      generation:      v.Generation    || null,
-      cpu_count:       v.CpuCount      || null,
-      memory_mb:       v.MemoryMB      || null,
-      memory_type:     v.MemoryType    || null,
-      disk_gb:         v.DiskGB        || null,
-      ips:             Array.isArray(v.IPs) ? v.IPs : (v.IPs ? [v.IPs] : []),
-      mac_addresses:   Array.isArray(v.MacAddresses) ? v.MacAddresses : (v.MacAddresses ? [v.MacAddresses] : []),
-      os_name:         v.OsName        || null,
-      os_type:         v.OsType        || 'Unknown',
-      uptime_seconds:  v.UptimeSeconds || null,
-      is_template:     false,
-      snapshot_count:  v.SnapshotCount || 0,
-      snapshot_oldest: v.SnapshotOldest || null,
-    }));
+    return arr.map(v => {
+      const os = normalizeGuestOs({ name: v.OsName, version: v.OsVersion, build: v.OsBuild, source: v.OsSource });
+      return {
+        vm_id:           v.VmId          || '',
+        name:            v.Name          || '',
+        hostname:        v.HostName      || null,
+        state:           v.State         || '',
+        generation:      v.Generation    || null,
+        cpu_count:       v.CpuCount      || null,
+        memory_mb:       v.MemoryMB      || null,
+        memory_type:     v.MemoryType    || null,
+        disk_gb:         v.DiskGB        || null,
+        ips:             Array.isArray(v.IPs) ? v.IPs : (v.IPs ? [v.IPs] : []),
+        mac_addresses:   Array.isArray(v.MacAddresses) ? v.MacAddresses : (v.MacAddresses ? [v.MacAddresses] : []),
+        os_name:         os.os_name,
+        os_type:         os.os_type,
+        os_version:      os.os_version,
+        os_build:        os.os_build,
+        os_detected:     !!v.OsSource,
+        uptime_seconds:  v.UptimeSeconds || null,
+        is_template:     false,
+        snapshot_count:  v.SnapshotCount || 0,
+        snapshot_oldest: v.SnapshotOldest || null,
+      };
+    });
   } catch (e) {
     throw new Error(`Failed to parse VM JSON from PowerShell: ${e.message}\nOutput: ${text.slice(0, 500)}`);
   }
@@ -294,4 +372,5 @@ async function getHostStats(cfg) {
   return parseHostStats(raw);
 }
 
-module.exports = { testConnection, discoverVMs, getHostStats };
+// DISCOVERY_SCRIPT / parseVMs / normalizeGuestOs are exported for tests.
+module.exports = { testConnection, discoverVMs, getHostStats, DISCOVERY_SCRIPT, parseVMs, normalizeGuestOs };

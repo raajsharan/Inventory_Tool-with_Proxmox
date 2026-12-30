@@ -131,6 +131,8 @@ export default function VMList({ hostId }) {
     },
     { title: 'OS Type',     dataIndex: 'os_type',        key: 'os_type',       ellipsis: true },
     { title: 'OS Version',  dataIndex: 'os_version',     key: 'os_version',    ellipsis: true },
+    // Windows build number / Linux kernel release (from VMware Tools)
+    { title: 'OS Build',    dataIndex: 'os_build',       key: 'os_build',      ellipsis: true, render: v => v || '—' },
     {
       title: 'CPU', dataIndex: 'num_cpu', key: 'num_cpu', width: 60,
       render: v => v ?? '—',

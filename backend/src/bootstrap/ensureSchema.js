@@ -89,6 +89,15 @@ const STATEMENTS = [
   `ALTER TABLE proxmox_discovered_vms ADD COLUMN IF NOT EXISTS hostname VARCHAR(255)`,
   `ALTER TABLE hyperv_discovered_vms  ADD COLUMN IF NOT EXISTS hostname VARCHAR(255)`,
 
+  // ── VMware / Proxmox / Hyper-V discovery: guest OS version + build.
+  // os_type = family (Windows/Linux/...), os_version = readable OS name/version,
+  // os_build = Windows build number or Linux kernel release (see utils/osInfo.js).
+  // VMware already had os_version; Proxmox and Hyper-V only had os_type/os_name.
+  // (The Hyper-V columns are added right after its CREATE TABLE, further down.)
+  `ALTER TABLE vmware_discovered_vms  ADD COLUMN IF NOT EXISTS os_build   VARCHAR(255)`,
+  `ALTER TABLE proxmox_discovered_vms ADD COLUMN IF NOT EXISTS os_version TEXT`,
+  `ALTER TABLE proxmox_discovered_vms ADD COLUMN IF NOT EXISTS os_build   VARCHAR(255)`,
+
   // ── VMware / Proxmox discovery: current failure state on the host row.
   // Same gap as Hyper-V below — last_discovery_at/last_vm_count are only
   // ever set on SUCCESS, so a host that fails every run (bad password,
@@ -934,6 +943,8 @@ const STATEMENTS = [
       mac_addresses   TEXT[],
       os_name         VARCHAR(255),
       os_type         VARCHAR(50),
+      os_version      TEXT,
+      os_build        VARCHAR(255),
       uptime_seconds  BIGINT,
       is_template     BOOLEAN NOT NULL DEFAULT FALSE,
       snapshot_count  INT DEFAULT 0,
@@ -943,6 +954,9 @@ const STATEMENTS = [
    )`,
   `CREATE INDEX IF NOT EXISTS idx_hyperv_vms_run  ON hyperv_discovered_vms(run_id)`,
   `CREATE INDEX IF NOT EXISTS idx_hyperv_vms_host ON hyperv_discovered_vms(host_id)`,
+  // Guest OS version + build — for tables created before these columns existed.
+  `ALTER TABLE hyperv_discovered_vms ADD COLUMN IF NOT EXISTS os_version TEXT`,
+  `ALTER TABLE hyperv_discovered_vms ADD COLUMN IF NOT EXISTS os_build   VARCHAR(255)`,
 
   // ── Change Field Types → Dropdown Master auto-linking
   `ALTER TABLE builtin_field_overrides ADD COLUMN IF NOT EXISTS dropdown_category VARCHAR(120)`,

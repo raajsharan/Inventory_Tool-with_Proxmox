@@ -304,12 +304,12 @@ async function exportCSV(req, res, next) {
     const { hostId } = req.query;
     const vms = await dbSvc.getLatestVMs(hostId);
 
-    const headers = ['Name','Hostname','IPs','ESXi Host','ESXi Host IP','OS Type','OS Version','MACs','Power State','Tools','CPU','Memory MB','Snapshots','Source Host'];
+    const headers = ['Name','Hostname','IPs','ESXi Host','ESXi Host IP','OS Type','OS Version','OS Build','MACs','Power State','Tools','CPU','Memory MB','Snapshots','Source Host'];
     const rows = vms.map(v => [
       v.name, v.hostname,
       (v.ips  || []).join(' | '),
       v.esxi_host_name, v.esxi_host_ip,
-      v.os_type, v.os_version,
+      v.os_type, v.os_version, v.os_build,
       (v.macs || []).join(' | '),
       v.power_state, v.tools_status,
       v.num_cpu, v.memory_mb,
